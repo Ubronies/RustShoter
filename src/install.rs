@@ -6,7 +6,7 @@ use rustshoter::winsys;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, REG_SZ};
+use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, RRF_RT_REG_SZ, HKEY_CURRENT_USER, REG_DWORD, REG_SZ};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO};
 
 pub const UNINSTALL_ARG: &str = "--uninstall";
@@ -65,6 +65,19 @@ fn reg_dword(name: &str, val: u32) {
     let (k, n) = (wide(UNINSTALL_KEY), wide(name));
     // SAFETY: DWORD по указателю, 4 байта
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_DWORD, (&val as *const u32).cast(), 4) };
+}
+
+/// Новая версия установленной программы запущена впервые — Windows показывает старый значок из своего кэша
+/// («Пуск», Проводник, панель задач). `ie4uinit -show` просит её перечитать значки.
+pub fn refresh_icons_if_updated() {
+    let (k, n) = (wide(UNINSTALL_KEY), wide("DisplayVersion"));
+    let mut buf = [0u16; 32];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: строки с NUL, буфер и его размер в байтах
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+    let old = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
+    if r == 0 && old == env!("CARGO_PKG_VERSION") { return; }
+    let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
 /// Запись в «Параметры → Приложения» (и «Удалить» в контекстном меню ярлыка в «Пуске»).

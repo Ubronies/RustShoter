@@ -83,7 +83,7 @@ fn done(r: Result<Option<update::Release>, String>, manual: bool) {
                     // новая копия стартует, эта уходит; мьютекс отпускаем заранее, иначе новая решит, что она вторая
                     crate::tray::release();
                     match crate::install::launch(&exe, crate::install::ABOUT_ARG) {
-                        Ok(()) => { let _ = slint::quit_event_loop(); }
+                        Ok(()) => crate::tray::exit_now(),
                         Err(e) => report(&format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново."), true),
                     }
                 }

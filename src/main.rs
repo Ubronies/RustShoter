@@ -24,6 +24,8 @@ use rustshoter::settings::TrayClick;
 
 fn main() {
     if std::env::args().any(|a| a == install::UNINSTALL_ARG) { return install::uninstall(); }
+    // запуск после обновления: прошлая версия могла не успеть уйти (до 0.3.5 бывало подвисала) — попросить её закрыться
+    if std::env::args().any(|a| a == install::ABOUT_ARG) { tray::ask_running_to_quit(); }
     if !tray::single() { return; }
     if rustshoter::settings::migrate_old_name() {
         let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
@@ -32,6 +34,7 @@ fn main() {
     let first_run = !rustshoter::settings::Settings::path().exists();
     if install::is_installed() {
         // версия в «Приложениях» и путь автозапуска — к этой копии
+        install::refresh_icons_if_updated();
         install::register_uninstall();
         let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
     }
@@ -75,7 +78,7 @@ fn main() {
             tray::set_silent(flow::settings().silent);
         }
         TrayCmd::Install => match install::install().and_then(|exe| { tray::release(); install::launch(&exe, install::SETTINGS_ARG) }) {
-            Ok(()) => { let _ = slint::quit_event_loop(); }
+            Ok(()) => tray::exit_now(),
             Err(e) => tray::toast("RustShoter", &format!("Не установилось: {e}")),
         },
         TrayCmd::History => history_ui::show(),
