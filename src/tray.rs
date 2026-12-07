@@ -69,14 +69,21 @@ pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
 
 /// Попросить уже запущенную копию выйти и подождать до 3 с, пока её окно исчезнет.
 pub fn ask_running_to_quit() {
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     let class = wide(CLASS);
-    for _ in 0..30 {
-        // SAFETY: имя класса — строка с NUL
-        let h = unsafe { FindWindowW(class.as_ptr(), null()) };
+    // ждём сам процесс, а не окно: окно исчезает раньше, чем отпускается мьютекс единственной копии
+    // SAFETY: имя класса — строка с NUL; хэндл процесса закрываем в конце
+    unsafe {
+        let h = FindWindowW(class.as_ptr(), null());
         if h.is_null() { return; }
-        // SAFETY: окно чужое, но сообщение наше и без указателей
-        unsafe { PostMessageW(h, WM_EXIT, 0, 0) };
-        std::thread::sleep(Duration::from_millis(100));
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        let p = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
+        PostMessageW(h, WM_EXIT, 0, 0);
+        if p.is_null() { std::thread::sleep(Duration::from_secs(3)); return; }
+        // за 3 с не закрылась — значит, зависла (так бывало на Windows 10): завершаем сами
+        if WaitForSingleObject(p, 3000) != 0 { TerminateProcess(p, 0); WaitForSingleObject(p, 2000); }
+        CloseHandle(p);
     }
 }
 
@@ -162,8 +169,12 @@ pub fn toast(title: &str, text: &str) {
 /// Убрать значок при выходе: иначе он висит в трее до наведения мыши.
 /// Новая копия уже запущена — эта уходит сразу: значок из трея и конец процесса,
 /// без разбора окон и видеокарты (на нём старая версия, бывало, подвисала).
+/// Убрать значок и завершиться сразу. Не через обычный выход: на Windows 10 он зависал при выгрузке
+/// библиотек (видеодрайвер), и окно оставалось «Не отвечает». Настройки уже на диске — пишутся при каждом изменении.
 pub fn exit_now() -> ! {
     remove();
+    // SAFETY: завершаем свой же процесс
+    unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), 0) };
     std::process::exit(0)
 }
 

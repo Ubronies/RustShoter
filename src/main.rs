@@ -88,7 +88,7 @@ fn main() {
     if cur.check_updates { update_ui::check(false); }
     // окон может не быть вовсе: программа живёт в трее
     slint::run_event_loop_until_quit().expect("цикл событий");
-    tray::remove();
+    tray::exit_now();
 }
 
 fn later(a: Action) { slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a)); }
