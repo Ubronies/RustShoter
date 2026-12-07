@@ -86,5 +86,6 @@ export component RecordPanel inherits Window {
             wrap: word-wrap; width: 288px;
         }
     }
-    Rectangle { border-width: 1px; border-color: Theme.card-stroke; }
+    // Windows 11 скругляет само окно (радиус 8 px) — рамка повторяет угол; на Windows 10 окно прямоугольное
+    Rectangle { border-width: 1px; border-color: Theme.card-stroke; border-radius: Theme.win10 ? 0px : 8px; }
 }

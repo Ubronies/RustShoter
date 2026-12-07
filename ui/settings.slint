@@ -69,6 +69,12 @@ export global Cfg {
     // доля скачанного обновления; < 0 — полоски нет
     in property <float> update-progress: -1;
     callback find-updates();
+    // полоска обновления сверху окна: "" — спрятана; вид — 0 предложение, 1 загрузка, 2 ошибка
+    in property <string> banner;
+    in property <int> banner-kind;
+    callback banner-update();
+    callback banner-later();
+    callback banner-browser();
     callback open-url(string);
     callback set-name(string);
     pure callback preview-name(string) -> string;
@@ -98,18 +104,20 @@ component Row inherits Rectangle {
     in property <string> title;
     in property <string> hint;
     in property <length> indent;
-    min-height: 56px;
+    // Slint не растит строку под перенесённый текст внутри карточки: меряем сами по настоящей ширине колонки
+    min-height: max(56px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 20px);
+    m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
     HorizontalLayout {
         padding-left: 16px + root.indent;
         padding-right: 16px;
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 16px;
-        VerticalLayout {
+        tc := VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
             spacing: 2px;
-            Label { text: root.title; wrap: word-wrap; }
+            tl := Label { text: root.title; wrap: word-wrap; }
             if root.hint != "": Caption { text: root.hint; }
         }
         VerticalLayout { alignment: center; @children }
@@ -592,12 +600,6 @@ component AboutPage inherits VerticalLayout {
                 Button { text: "Сообщить об ошибке"; glyph: "\u{EBE8}"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new"); } }
             }
             if Cfg.update-status != "": Label { text: Cfg.update-status; wrap: word-wrap; }
-            if Cfg.update-progress >= 0: Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.track;
-                Rectangle { x: 0; width: parent.width * clamp(Cfg.update-progress, 0, 1); border-radius: 3px; background: Theme.accent; }
-            }
         }
     }
 }
@@ -657,6 +659,45 @@ export component SettingsWindow inherits Window {
                 if root.page == 2: ShotsPage { edit-name => { root.naming = true; } }
                 if root.page == 3: VideoPage { edit-name => { root.naming-video = true; } }
                 if root.page >= 4: AboutPage {}
+            }
+        }
+    }
+    // обновление: выезжает сверху над содержимым и уезжает обратно
+    Rectangle {
+        x: 252px;
+        width: root.width - 252px - 24px;
+        height: bl.preferred-height;
+        y: Cfg.banner != "" ? 12px : -self.height - 24px;
+        animate y { duration: 280ms; easing: ease-out; }
+        background: Theme.card;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: (Cfg.banner-kind == 2 ? Theme.red : Theme.accent).with-alpha(0.5);
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.card-shadow;
+        bl := VerticalLayout {
+            padding: 12px;
+            padding-left: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: Cfg.banner-kind == 2 ? "\u{E783}" : "\u{E895}";
+                    font-family: Theme.icons; font-size: 16px; vertical-alignment: center;
+                    color: Cfg.banner-kind == 2 ? Theme.red : Theme.accent;
+                }
+                Label { text: Cfg.banner; wrap: word-wrap; horizontal-stretch: 1; }
+                if Cfg.banner-kind == 0: Button { text: "Обновить"; glyph: "\u{E896}"; primary: true; clicked => { Cfg.banner-update(); } }
+                if Cfg.banner-kind == 0: Button { text: "Позже"; clicked => { Cfg.banner-later(); } }
+                if Cfg.banner-kind == 2: Button { text: "Открыть страницу"; glyph: "\u{E774}"; clicked => { Cfg.banner-browser(); } }
+                if Cfg.banner-kind == 2: Button { text: "Закрыть"; clicked => { Cfg.banner-later(); } }
+            }
+            if Cfg.banner-kind == 1: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.track;
+                Rectangle { x: 0; width: parent.width * clamp(Cfg.update-progress, 0, 1); border-radius: 3px; background: Theme.accent; }
             }
         }
     }

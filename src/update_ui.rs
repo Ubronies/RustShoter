@@ -1,9 +1,13 @@
 //! Проверка обновлений: на старте (если включено), из трея и кнопкой в «О программе».
-//! Сеть — в фоновом потоке; вопрос «обновить?» — системным окном, итог — в «О программе» или уведомлением.
+//! Сеть — в фоновом потоке; «обновить?» и загрузка — выезжающей полоской сверху окна настроек.
 use rustshoter::update;
 use std::cell::Cell;
 
-thread_local! { static BUSY: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    // найденное обновление ждёт «Обновить»: откуда качать и какой exe подменить
+    static PENDING: std::cell::RefCell<Option<(String, std::path::PathBuf)>> = const { std::cell::RefCell::new(None) };
+}
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -14,15 +18,6 @@ fn report(text: &str, manual: bool) {
 }
 
 fn mb(b: u64) -> f64 { b as f64 / (1024.0 * 1024.0) }
-
-/// Вопрос поверх окна настроек: без владельца окно вопроса у программы из трея открывалось свёрнутым — его не было видно.
-fn ask(owner: isize, text: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let w = rustshoter::winsys::wide;
-    let (t, c) = (w(text), w("RustShoter"));
-    // SAFETY: строки с NUL; владелец — наше окно настроек (или 0)
-    unsafe { MessageBoxW(owner as _, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
-}
 
 /// `manual` — нажали кнопку: отвечаем и «у вас последняя версия», и ошибкой сети.
 pub fn check(manual: bool) {
@@ -46,50 +41,54 @@ fn done(r: Result<Option<update::Release>, String>, manual: bool) {
     };
     report(&format!("Доступна версия {}", rel.version), false);
     let Ok(exe) = std::env::current_exe() else { return };
-    BUSY.with(|b| b.set(true));
+    PENDING.with(|p| *p.borrow_mut() = Some((url, exe)));
+    // вопрос — полоской сверху в окне настроек, а не отдельным системным окном
+    crate::settings_ui::set_banner(&format!("Доступна версия {} (у вас {CURRENT})", rel.version), crate::settings_ui::Banner::Offer);
     crate::settings_ui::show_about();
-    let owner = crate::settings_ui::hwnd();
-    // вопрос и загрузка — в фоне: окно MessageBox не должно держать цикл событий программы
-    std::thread::spawn(move || {
-        let r = if ask(owner, &format!("Доступна версия {} (у вас {CURRENT}). Обновить сейчас?", rel.version)) {
-            let _ = slint::invoke_from_event_loop(|| {
-                crate::settings_ui::set_update_status("Скачиваю обновление…", true);
-                crate::settings_ui::set_update_progress(Some(0.0));
-            });
-            let mut shown = u64::MAX;
-            update::https_get(&url, |done, total| {
-                // в окно — только когда сменился процент (или мегабайт, если размер неизвестен)
-                let step = if total > 0 { done * 100 / total } else { done >> 20 };
-                if step == shown { return; }
-                shown = step;
-                let text = if total > 0 { format!("Скачиваю обновление… {step}% ({:.1} из {:.1} МБ)", mb(done), mb(total)) } else { format!("Скачиваю обновление… {:.1} МБ", mb(done)) };
-                let frac = (total > 0).then(|| done as f32 / total as f32);
-                let _ = slint::invoke_from_event_loop(move || {
-                    crate::settings_ui::set_update_status(&text, true);
-                    if let Some(f) = frac { crate::settings_ui::set_update_progress(Some(f)); }
-                });
-            }).and_then(|b| update::swap_in(&exe, &b)).map(|()| Some(exe))
-        } else { Ok(None) };
-        // не скачалось — предложить браузер: у него может быть свой путь в сеть (прокси, VPN)
-        let browser = matches!(&r, Err(e) if ask(owner, &format!("Не обновилось: {e}
+}
 
-Открыть страницу версии в браузере, чтобы скачать вручную?")));
+/// «Обновить» в полоске: скачать, подменить exe, запустить новую копию и сразу закрыть эту.
+pub fn install_pending() {
+    let Some((url, exe)) = PENDING.with(|p| p.borrow_mut().take()) else { return };
+    BUSY.with(|b| b.set(true));
+    crate::settings_ui::set_banner("Скачиваю обновление…", crate::settings_ui::Banner::Progress);
+    crate::settings_ui::set_update_progress(Some(0.0));
+    std::thread::spawn(move || {
+        let mut shown = u64::MAX;
+        let r = update::https_get(&url, |done, total| {
+            // в окно — только когда сменился процент (или мегабайт, если размер неизвестен)
+            let step = if total > 0 { done * 100 / total } else { done >> 20 };
+            if step == shown { return; }
+            shown = step;
+            let text = if total > 0 { format!("Скачиваю обновление… {step}% ({:.1} из {:.1} МБ)", mb(done), mb(total)) } else { format!("Скачиваю обновление… {:.1} МБ", mb(done)) };
+            let frac = (total > 0).then(|| done as f32 / total as f32);
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::settings_ui::set_banner(&text, crate::settings_ui::Banner::Progress);
+                if let Some(f) = frac { crate::settings_ui::set_update_progress(Some(f)); }
+            });
+        }).and_then(|b| update::swap_in(&exe, &b)).map(|()| exe);
         let _ = slint::invoke_from_event_loop(move || {
             BUSY.with(|b| b.set(false));
             crate::settings_ui::set_update_progress(None);
-            if browser { crate::actions::open(&format!("{}/releases/latest", update::PAGE)); }
-            match r {
-                Ok(Some(exe)) => {
-                    // новая копия стартует, эта уходит; мьютекс отпускаем заранее, иначе новая решит, что она вторая
+            let e = match r {
+                Ok(exe) => {
+                    // новая копия стартует, эта уходит целиком; мьютекс отпускаем заранее, иначе новая решит, что она вторая
                     crate::tray::release();
                     match crate::install::launch(&exe, crate::install::ABOUT_ARG) {
                         Ok(()) => crate::tray::exit_now(),
-                        Err(e) => report(&format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново."), true),
+                        Err(e) => format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново."),
                     }
                 }
-                Ok(None) => { crate::settings_ui::set_update_status("", false); }
-                Err(e) => report(&format!("Не обновилось: {e}"), true),
-            }
+                Err(e) => format!("Не обновилось: {e}"),
+            };
+            // не скачалось — кнопка «Открыть страницу»: у браузера может быть свой путь в сеть (прокси, VPN)
+            crate::settings_ui::set_banner(&e, crate::settings_ui::Banner::Failed);
         });
     });
+}
+
+/// «Открыть страницу» в полоске ошибки.
+pub fn open_release_page() {
+    crate::actions::open(&format!("{}/releases/latest", update::PAGE));
+    crate::settings_ui::set_banner("", crate::settings_ui::Banner::Offer);
 }

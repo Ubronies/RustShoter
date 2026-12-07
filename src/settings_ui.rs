@@ -302,6 +302,9 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let ww = w.as_weak();
     cfg.on_refresh_devices(move || { if let Some(w) = ww.upgrade() { refresh_devices(&w.global::<Cfg>(), &flow::settings()); } });
     cfg.on_find_updates(|| crate::update_ui::check(true));
+    cfg.on_banner_update(crate::update_ui::install_pending);
+    cfg.on_banner_browser(crate::update_ui::open_release_page);
+    cfg.on_banner_later(|| set_banner("", Banner::Offer));
     cfg.on_open_url(|u| crate::actions::open(&u));
     SETTINGS.with(|s| *s.borrow_mut() = Some(w.as_weak()));
     cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
@@ -338,8 +341,18 @@ pub fn show_about() {
     if let Some(f) = SHOW.with(|s| s.borrow().clone()) { f(); }
 }
 
-/// Окно настроек для владельца системных вопросов; 0 — окна нет.
-pub fn hwnd() -> isize { SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())).map_or(0, |w| overlay::hwnd_of(w.window())) }
+/// Что показывает полоска обновления сверху окна (номера — как `banner-kind` в settings.slint).
+#[derive(Clone, Copy)]
+pub enum Banner { Offer = 0, Progress = 1, Failed = 2 }
+
+/// Полоска обновления сверху окна настроек; пустой текст — уехать наверх.
+pub fn set_banner(text: &str, kind: Banner) {
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) {
+        let cfg = w.global::<Cfg>();
+        cfg.set_banner(text.into());
+        cfg.set_banner_kind(kind as i32);
+    }
+}
 
 /// Полоска загрузки обновления в «О программе»: доля 0..1, `None` — убрать.
 pub fn set_update_progress(p: Option<f32>) {

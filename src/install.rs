@@ -83,6 +83,9 @@ pub fn refresh_icons_if_updated() {
         let _ = std::fs::remove_file(shortcut_path());
         let _ = std::fs::remove_file(uninstall_shortcut_path());
         let _ = shortcuts(&installed_exe());
+        // закреплённый на панели задач ярлык только перезаписываем: удалённый — открепится
+        let pinned = winsys::known_folder_roaming_appdata().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\RustShoter.lnk");
+        if pinned.exists() { let _ = shortcut(&pinned, &installed_exe(), "", "RustShoter — скриншоты"); }
         let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
     });
 }

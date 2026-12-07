@@ -378,7 +378,10 @@ export component Overlay inherits Window {
         height: tbl.preferred-height;
         private property <length> shift: side-in && bar-in ? sp.width + 12px : 0;
         x: max(4px, min(to-right ? sr - shift - self.width : sl + shift, root.width - self.width - 4px));
-        y: to-bottom ? (bar-in ? sb - 8px - self.height : sb + 8px) : (bar-in ? st + 8px : st - 8px - self.height);
+        private property <length> y0: to-bottom ? (bar-in ? sb - 8px - self.height : sb + 8px) : (bar-in ? st + 8px : st - 8px - self.height);
+        // маленькая рамка: высокая панель действий свисает за край рамки и встаёт поперёк — тогда уходим за неё
+        private property <bool> hits: self.x < sp.x + sp.width && self.x + self.width > sp.x && y0 < sp.y + sp.height && y0 + self.height > sp.y;
+        y: !hits ? y0 : to-bottom ? min(sp.y + sp.height + 6px, root.height - self.height - 4px) : max(4px, sp.y - 6px - self.height);
         tbl := HorizontalLayout {
             padding: 4px;
             spacing: 2px;

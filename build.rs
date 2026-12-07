@@ -1,5 +1,5 @@
 fn main() {
-    slint_build::compile("ui/app.slint").unwrap();
+    slint_build::compile_with_config("ui/app.slint", slint_build::CompilerConfiguration::new().with_edition((1, 19))).unwrap();
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // id 1 — значок exe и окон; трей: 2/3 — под тёмную/светлую панель задач, 4/5 — они же во время записи

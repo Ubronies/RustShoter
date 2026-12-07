@@ -146,10 +146,11 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     // окно winit появляется на следующем проходе цикла: тогда прячем его от захвата и только потом пишем
     slint::Timer::single_shot(Duration::from_millis(60), move || {
         let immediately = S.with(|c| c.borrow().as_ref().map(|s| {
-            if hide {
-                let h = overlay::hwnd_of(s.panel.window());
-                // SAFETY: окно панели живо, пока жива сессия
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE) };
+            let h = overlay::hwnd_of(s.panel.window());
+            // SAFETY: окно панели живо, пока жива сессия; DWMWA_WINDOW_CORNER_PREFERENCE = 33, 2 — скруглить (Windows 11, на 10 не действует)
+            unsafe {
+                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h as _, 33, (&2i32 as *const i32).cast(), 4);
+                if hide { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE); }
             }
             true
         }));
