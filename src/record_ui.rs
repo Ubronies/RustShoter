@@ -55,8 +55,7 @@ fn state() -> RecState {
 /// Хоткей или кнопка, относящиеся к видео.
 pub fn on_action(a: Action) {
     match next(state(), a) {
-        Effect::OpenSelect => select(),
-        Effect::Start => start_recording(),
+        Effect::OpenSelect => { end_session(); select() }
         Effect::Stop => stop(),
         Effect::Pause => set_paused(true),
         Effect::Resume => set_paused(false),

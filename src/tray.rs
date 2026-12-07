@@ -213,7 +213,8 @@ unsafe fn menu(h: HWND) {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
             if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
             let checked = cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
-            let t = wide(text);
+            // во время записи тот же пункт её останавливает — и называется так
+            let t = wide(if cmd == Some(TrayCmd::Video) && RECORDING.with(Cell::get) { "Остановить запись	Ctrl+Shift+PrtScr" } else { text });
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
         }
         let mut p = POINT { x: 0, y: 0 };

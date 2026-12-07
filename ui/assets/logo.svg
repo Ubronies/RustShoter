@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- рамка кадрирования: левый уголок синий, правый лавандовый -->
+  <g fill="none" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#2d6588" d="M128 65 V339 Q128 383 172 383 H320 M65 126 H128"/>
+    <path stroke="#D48CD8" d="M192 126 H339 Q383 126 383 170 V447 M383 383 H447"/>
+  </g>
+</svg>
