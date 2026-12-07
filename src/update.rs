@@ -45,8 +45,8 @@ pub fn parse_release(json: &str) -> Option<Release> {
     Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), exe_url })
 }
 
-/// GET по https через WinHTTP (прокси системы, редиректы сам). Тело ответа целиком.
-pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
+/// GET по https через WinHTTP (прокси системы, редиректы сам). Тело ответа целиком; `progress(скачано, всего)`, всего = 0 — размер неизвестен.
+pub fn https_get(url: &str, mut progress: impl FnMut(u64, u64)) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Networking::WinHttp::*;
     let rest = url.strip_prefix("https://").ok_or("только https")?;
     let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
@@ -61,6 +61,8 @@ pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
     unsafe {
         let s = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
         if s.0.is_null() { return Err(err("WinHTTP")); }
+        // зависшая сеть — ошибка через полминуты, а не бесконечное «скачиваю»
+        WinHttpSetTimeouts(s.0, 0, 15_000, 30_000, 30_000);
         let c = H(WinHttpConnect(s.0, host_w.as_ptr(), 443, 0));
         if c.0.is_null() { return Err(err("соединение")); }
         let r = H(WinHttpOpenRequest(c.0, get.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
@@ -71,6 +73,8 @@ pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
         if code == 404 { return Err(NOT_FOUND.into()); }
         if code != 200 { return Err(format!("GitHub ответил {code}")); }
+        let (mut total, mut len) = (0u32, 4u32);
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut total as *mut u32).cast(), &mut len, std::ptr::null_mut());
         let mut body = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
@@ -78,6 +82,7 @@ pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
             if WinHttpReadData(r.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 { return Err(err("обрыв загрузки")); }
             if n == 0 { break; }
             body.extend_from_slice(&buf[..n as usize]);
+            progress(body.len() as u64, total as u64);
         }
         Ok(body)
     }
@@ -85,7 +90,7 @@ pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
 
 /// Последний релиз на GitHub; `None` — релизов ещё нет (GitHub отвечает 404).
 pub fn latest() -> Result<Option<Release>, String> {
-    match https_get(&format!("https://api.github.com/repos/{REPO}/releases/latest")) {
+    match https_get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), |_, _| {}) {
         Ok(body) => parse_release(&String::from_utf8_lossy(&body)).map(Some).ok_or_else(|| "непонятный ответ GitHub".into()),
         Err(e) if e == NOT_FOUND => Ok(None),
         Err(e) => Err(e),

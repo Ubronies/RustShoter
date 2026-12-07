@@ -205,7 +205,7 @@ fn pick_folder(owner: isize, start: &std::path::Path) -> Option<PathBuf> {
 }
 
 /// Подключить окно настроек. Возвращает функцию «показать окно».
-pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
+pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let cfg = w.global::<Cfg>();
     cfg.set_version(env!("CARGO_PKG_VERSION").into());
     cfg.set_preset_names(strings(PRESETS.iter().map(|(n, t)| format!("{n} — {}", preview(t)))));
@@ -294,7 +294,7 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
     cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
 
     let ww = w.as_weak();
-    move || {
+    let show: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
         let Some(w) = ww.upgrade() else { return };
         let dark = system_dark();
         w.global::<Theme>().set_dark(dark);
@@ -309,11 +309,28 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         // уже открытое окно show() не поднимает — повторный запуск или трей должны вынести его вперёд
         // SAFETY: своё окно; право на передний план даёт трей или второй экземпляр (AllowSetForegroundWindow)
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(overlay::hwnd_of(w.window()) as _) };
-    }
+    });
+    SHOW.with(|s| *s.borrow_mut() = Some(show.clone()));
+    show
 }
 
 thread_local! {
     static SETTINGS: std::cell::RefCell<Option<slint::Weak<SettingsWindow>>> = const { std::cell::RefCell::new(None) };
+    static SHOW: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Открыть настройки на «О программе».
+pub fn show_about() {
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.set_page(4); }
+    if let Some(f) = SHOW.with(|s| s.borrow().clone()) { f(); }
+}
+
+/// Окно настроек для владельца системных вопросов; 0 — окна нет.
+pub fn hwnd() -> isize { SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())).map_or(0, |w| overlay::hwnd_of(w.window())) }
+
+/// Полоска загрузки обновления в «О программе»: доля 0..1, `None` — убрать.
+pub fn set_update_progress(p: Option<f32>) {
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.global::<Cfg>().set_update_progress(p.unwrap_or(-1.0)); }
 }
 
 /// Строка о проверке обновлений в «О программе». `true` — окно настроек сейчас на экране.

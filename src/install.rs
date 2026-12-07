@@ -10,6 +10,10 @@ use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegSetKeyValueW, HKEY
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO};
 
 pub const UNINSTALL_ARG: &str = "--uninstall";
+/// Новая копия после установки — сразу с окном настроек: видно, что программа на месте.
+pub const SETTINGS_ARG: &str = "--settings";
+/// После обновления — «О программе» с новой версией.
+pub const ABOUT_ARG: &str = "--about";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustShoter";
 
@@ -91,7 +95,7 @@ pub fn install() -> Result<PathBuf, String> {
     Ok(target)
 }
 
-pub fn launch(exe: &Path) -> Result<(), String> { Command::new(exe).spawn().map(drop).map_err(|e| e.to_string()) }
+pub fn launch(exe: &Path, arg: &str) -> Result<(), String> { Command::new(exe).arg(arg).spawn().map(drop).map_err(|e| e.to_string()) }
 
 fn message(text: &str, flags: u32) -> i32 {
     let (t, c) = (wide(text), wide("RustShoter"));

@@ -13,12 +13,15 @@ fn report(text: &str, manual: bool) {
     if manual && !visible { crate::tray::toast("RustShoter", text); }
 }
 
-fn ask(text: &str) -> bool {
+fn mb(b: u64) -> f64 { b as f64 / (1024.0 * 1024.0) }
+
+/// Вопрос поверх окна настроек: без владельца окно вопроса у программы из трея открывалось свёрнутым — его не было видно.
+fn ask(owner: isize, text: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let w = rustshoter::winsys::wide;
     let (t, c) = (w(text), w("RustShoter"));
-    // SAFETY: строки с NUL, окна-владельца нет
-    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
+    // SAFETY: строки с NUL; владелец — наше окно настроек (или 0)
+    unsafe { MessageBoxW(owner as _, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
 }
 
 /// `manual` — нажали кнопку: отвечаем и «у вас последняя версия», и ошибкой сети.
@@ -44,19 +47,42 @@ fn done(r: Result<Option<update::Release>, String>, manual: bool) {
     report(&format!("Доступна версия {}", rel.version), false);
     let Ok(exe) = std::env::current_exe() else { return };
     BUSY.with(|b| b.set(true));
+    crate::settings_ui::show_about();
+    let owner = crate::settings_ui::hwnd();
     // вопрос и загрузка — в фоне: окно MessageBox не должно держать цикл событий программы
     std::thread::spawn(move || {
-        let r = if ask(&format!("Доступна версия {} (у вас {CURRENT}). Обновить сейчас?", rel.version)) {
-            let _ = slint::invoke_from_event_loop(|| { crate::settings_ui::set_update_status("Скачиваю обновление…", true); });
-            update::https_get(&url).and_then(|b| update::swap_in(&exe, &b)).map(|()| Some(exe))
+        let r = if ask(owner, &format!("Доступна версия {} (у вас {CURRENT}). Обновить сейчас?", rel.version)) {
+            let _ = slint::invoke_from_event_loop(|| {
+                crate::settings_ui::set_update_status("Скачиваю обновление…", true);
+                crate::settings_ui::set_update_progress(Some(0.0));
+            });
+            let mut shown = u64::MAX;
+            update::https_get(&url, |done, total| {
+                // в окно — только когда сменился процент (или мегабайт, если размер неизвестен)
+                let step = if total > 0 { done * 100 / total } else { done >> 20 };
+                if step == shown { return; }
+                shown = step;
+                let text = if total > 0 { format!("Скачиваю обновление… {step}% ({:.1} из {:.1} МБ)", mb(done), mb(total)) } else { format!("Скачиваю обновление… {:.1} МБ", mb(done)) };
+                let frac = (total > 0).then(|| done as f32 / total as f32);
+                let _ = slint::invoke_from_event_loop(move || {
+                    crate::settings_ui::set_update_status(&text, true);
+                    if let Some(f) = frac { crate::settings_ui::set_update_progress(Some(f)); }
+                });
+            }).and_then(|b| update::swap_in(&exe, &b)).map(|()| Some(exe))
         } else { Ok(None) };
+        // не скачалось — предложить браузер: у него может быть свой путь в сеть (прокси, VPN)
+        let browser = matches!(&r, Err(e) if ask(owner, &format!("Не обновилось: {e}
+
+Открыть страницу версии в браузере, чтобы скачать вручную?")));
         let _ = slint::invoke_from_event_loop(move || {
             BUSY.with(|b| b.set(false));
+            crate::settings_ui::set_update_progress(None);
+            if browser { crate::actions::open(&format!("{}/releases/latest", update::PAGE)); }
             match r {
                 Ok(Some(exe)) => {
                     // новая копия стартует, эта уходит; мьютекс отпускаем заранее, иначе новая решит, что она вторая
                     crate::tray::release();
-                    match crate::install::launch(&exe) {
+                    match crate::install::launch(&exe, crate::install::ABOUT_ARG) {
                         Ok(()) => { let _ = slint::quit_event_loop(); }
                         Err(e) => report(&format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново."), true),
                     }

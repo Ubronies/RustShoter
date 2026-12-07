@@ -52,15 +52,16 @@ fn main() {
         settings.set_page(1);
         show_settings();
         flow::update(|_| {});
-    } else if std::env::args().any(|a| a == "--settings") {
+    } else if std::env::args().any(|a| a == install::ABOUT_ARG) {
+        settings_ui::show_about();
+    } else if std::env::args().any(|a| a == install::SETTINGS_ARG) {
         show_settings();
     }
     let cur = flow::settings();
     tray::set_silent(cur.silent);
-    let about = slint::ComponentHandle::as_weak(&settings);
     tray::install(move |cmd| { match cmd {
         TrayCmd::Settings => show_settings(),
-        TrayCmd::About => { if let Some(w) = about.upgrade() { w.set_page(4); } show_settings() }
+        TrayCmd::About => settings_ui::show_about(),
         // меню трея гаснет плавно — снимаем, когда его уже нет на экране
         TrayCmd::Screenshot => later(Action::Region),
         TrayCmd::Video => later(Action::Record),
@@ -73,7 +74,7 @@ fn main() {
             flow::update(|s| s.silent = !s.silent);
             tray::set_silent(flow::settings().silent);
         }
-        TrayCmd::Install => match install::install().and_then(|exe| { tray::release(); install::launch(&exe) }) {
+        TrayCmd::Install => match install::install().and_then(|exe| { tray::release(); install::launch(&exe, install::SETTINGS_ARG) }) {
             Ok(()) => { let _ = slint::quit_event_loop(); }
             Err(e) => tray::toast("RustShoter", &format!("Не установилось: {e}")),
         },

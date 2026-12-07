@@ -105,7 +105,7 @@ pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
 /// Галочка «Тихий режим» в меню.
 pub fn set_silent(on: bool) { SILENT.with(|s| s.set(on)); }
 
-/// Светлая панель задач → тёмный значок (id 3), тёмная → белый (id 2).
+/// Панель задач светлая — для темы меню трея.
 fn light_taskbar() -> bool {
     let (key, val) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
     let (mut v, mut n) = (0u32, 4u32);
@@ -118,9 +118,8 @@ unsafe fn set_icon(h: HWND, op: u32) {
     let mut d = data(h);
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    let id: usize = if light_taskbar() { 3 } else { 2 };
-    // SAFETY: иконки положены в ресурсы build.rs; размер — как у значков трея
-    d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), id as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
+    // SAFETY: цветной значок программы (id 1 из build.rs); размер — как у значков трея
+    d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
     put(&mut d.szTip, "RustShoter");
     unsafe { Shell_NotifyIconW(op, &d) };
 }
@@ -229,7 +228,6 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
             },
             _ => {}
         },
-        WM_SETTINGCHANGE => unsafe { set_icon(h, NIM_MODIFY) }, // могла смениться тема панели задач
         m if m != 0 && m == TASKBAR.with(Cell::get) => unsafe { set_icon(h, NIM_ADD) },
         _ => return unsafe { DefWindowProcW(h, msg, w, l) },
     }

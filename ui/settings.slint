@@ -65,6 +65,8 @@ export global Cfg {
     // О программе: проверка обновлений и ссылки на GitHub
     in property <string> update-status;
     in property <bool> update-busy;
+    // доля скачанного обновления; < 0 — полоски нет
+    in property <float> update-progress: -1;
     callback find-updates();
     callback open-url(string);
     callback set-name(string);
@@ -523,6 +525,12 @@ component AboutPage inherits VerticalLayout {
                 Button { text: "Сообщить об ошибке"; glyph: "\u{EBE8}"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new"); } }
             }
             if Cfg.update-status != "": Label { text: Cfg.update-status; wrap: word-wrap; }
+            if Cfg.update-progress >= 0: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.track;
+                Rectangle { x: 0; width: parent.width * clamp(Cfg.update-progress, 0, 1); border-radius: 3px; background: Theme.accent; }
+            }
         }
     }
 }
