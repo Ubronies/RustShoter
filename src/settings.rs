@@ -1,5 +1,4 @@
 //! Настройки: %APPDATA%\RustShoter\settings.json. Недостающие поля — по умолчанию, битый файл уходит в .bak.
-use crate::editor::Tool;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -84,7 +83,6 @@ pub struct Settings {
     pub always_editor: bool,
     pub remember_area: bool,
     pub last_area: Option<Area>,
-    pub last_tool: Tool,
     pub thickness: u8,
     pub color: u32,
     pub show_cursor: bool,
@@ -125,7 +123,6 @@ impl Default for Settings {
             always_editor: true,
             remember_area: false,
             last_area: None,
-            last_tool: Tool::Arrow,
             thickness: 4,
             color: 0xE5483B,
             show_cursor: true,

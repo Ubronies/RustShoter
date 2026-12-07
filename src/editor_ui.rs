@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Порядок кнопок на панели = порядок `Overlay.tool`.
+/// «Рука» в overlay.slint: не рисует, двигает рамку. Выбрана при каждом открытии редактора.
+const HAND: i32 = 9;
 const TOOLS: [Tool; 9] = [Tool::Arrow, Tool::Line, Tool::Pen, Tool::Marker, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Number, Tool::Blur];
 
 struct Ed {
@@ -85,12 +87,12 @@ fn set_preview(ui: &Overlay, img: &RgbaImage) {
     ui.set_preview(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height())));
 }
 
-/// Запомнить инструмент, толщину и цвет и закрыть оверлей.
+/// Запомнить толщину и цвет (инструмент — нет: каждый снимок начинается с «Руки») и закрыть оверлей.
 fn finish(ui: &Overlay) {
-    let (tool, thickness, color) = (TOOLS[ui.get_tool().clamp(0, 8) as usize], ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()));
+    let (thickness, color) = (ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()));
     let s = crate::flow::settings();
-    if (s.last_tool, s.thickness, s.color) != (tool, thickness, color) {
-        crate::flow::update(|s| (s.last_tool, s.thickness, s.color) = (tool, thickness, color));
+    if (s.thickness, s.color) != (thickness, color) {
+        crate::flow::update(|s| (s.thickness, s.color) = (thickness, color));
     }
     overlay::close();
 }
@@ -109,7 +111,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     ui.set_has_sel(true);
     ui.set_done(true);
     ui.set_editing(true);
-    ui.set_tool(TOOLS.iter().position(|t| *t == settings.last_tool).unwrap_or(0) as i32);
+    ui.set_tool(HAND);
     ui.set_thickness(settings.thickness as i32);
     ui.set_ink(slint::Color::from_rgb_u8((settings.color >> 16) as u8, (settings.color >> 8) as u8, settings.color as u8));
     let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, settings: settings.clone(), title, pending: false }));

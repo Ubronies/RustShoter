@@ -1,6 +1,6 @@
 [package]
 name = "rustshoter"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2024"
 description = "Скриншотер и запись экрана для Windows"
 license = "MIT"

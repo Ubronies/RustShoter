@@ -24,6 +24,8 @@ thread_local! {
     /// Окно оверлея одно на всю программу: создаётся при запуске (`prewarm`) и дальше только прячется
     /// и показывается — новое окно Windows показывает с анимацией «выпрыгивания» и создаёт заметно дольше.
     static WIN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    /// Пока оверлей на экране — следим за Esc сами: фокус мог уйти к ползунку толщины, и до окна Esc не дойдёт.
+    static ESC: slint::Timer = slint::Timer::default();
 }
 
 /// Ловушка Slint на создание окна: оверлей сразу рождается на своём месте и своего размера,
@@ -86,6 +88,7 @@ pub fn is_open() -> bool { WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.wi
 /// не мелькнул старый снимок.
 pub fn close() {
     let Some(ui) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
+    ESC.with(|t| t.stop());
     let _ = ui.hide();
     ui.set_shot(Image::default());
     ui.set_preview(Image::default());
@@ -205,6 +208,16 @@ pub fn prepare(shot: &Shot) -> Overlay {
 pub fn reveal(ui: &Overlay) {
     if let Err(e) = ui.show() { crate::tray::toast("RustShoter", &format!("Оверлей не открылся: {e}")); }
     no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
+    let weak = ui.as_weak();
+    // Esc, зажатый в момент открытия, не считается: ждём, пока его отпустят
+    let held = std::cell::Cell::new(true);
+    ESC.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || {
+        // SAFETY: просто чтение состояния клавиши
+        let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0;
+        let pressed = down && !held.replace(down);
+        // фокус у самого редактора — он и так получил Esc, второй раз не зовём
+        if let Some(ui) = weak.upgrade().filter(|_| pressed) { if !ui.get_keys_own() { ui.invoke_escape(); } }
+    }));
 }
 
 /// Следующее создаваемое окно (закреплённый снимок) родится здесь и такого размера.
@@ -244,6 +257,28 @@ mod tests {
         for p in [210.0, 220.0, 230.0] { w.dispatch_event(WindowEvent::PointerMoved { position: at(p, p) }); }
         w.dispatch_event(WindowEvent::PointerReleased { position: at(230.0, 230.0), button: PointerEventButton::Left });
         assert_eq!(ui.get_sel(), PxRect { x: 100, y: 100, w: 130, h: 130 });
+    }
+    #[test]
+    fn hand_moves_whole_frame_from_center() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        ui.set_sel(PxRect { x: 100, y: 100, w: 100, h: 100 });
+        ui.set_has_sel(true);
+        ui.set_done(true);
+        ui.set_editing(true);
+        ui.set_tool(9);
+        ui.show().unwrap();
+        let w = ui.window();
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        // середина рамки: не маркер и не край
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(150.0, 150.0), button: PointerEventButton::Left });
+        for p in [160.0, 170.0, 180.0] { w.dispatch_event(WindowEvent::PointerMoved { position: at(p, p - 20.0) }); }
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(180.0, 160.0), button: PointerEventButton::Left });
+        assert_eq!(ui.get_sel(), PxRect { x: 130, y: 110, w: 100, h: 100 });
     }
     #[test]
     fn number_preview_hides_after_click_until_mouse_moves() {

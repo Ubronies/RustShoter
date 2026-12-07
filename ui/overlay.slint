@@ -152,6 +152,10 @@ export component Overlay inherits Window {
     private property <PxRect> g-sel;
     private property <int> gx;
     private property <int> gy;
+    // «Рука» тянет всю рамку с любого места внутри
+    private property <bool> moving;
+    // Esc сам дойдёт до редактора; иначе (фокус у ползунка и т. п.) его ловит программа и зовёт escape()
+    out property <bool> keys-own: keys.has-focus || ti.has-focus;
     private property <bool> texting;
     private property <int> text-x;
     private property <int> text-y;
@@ -194,6 +198,12 @@ export component Overlay inherits Window {
         };
     }
 
+    public function escape() {
+        if texting { texting = false; ti.text = ""; keys.focus(); return; }
+        if picking || colors-open || menu-open { picking = false; colors-open = false; menu-open = false; return; }
+        root.cancel();
+    }
+
     function commit-text() {
         if texting && ti.text != "" { root.put-text(text-x, text-y, ti.text); }
         texting = false;
@@ -227,7 +237,7 @@ export component Overlay inherits Window {
 
     // меню правой кнопки рисуется внутри оверлея: всплывающее окно Slint уходило под окно «поверх всех»
     ta := TouchArea {
-            mouse-cursor: crosshair;
+            mouse-cursor: root.editing && root.tool == 9 && (root.moving || root.inside(mx, my)) ? MouseCursor.move : MouseCursor.crosshair;
             enabled: !done || editing;
             pointer-event(ev) => {
                 if ev.kind == PointerEventKind.down && root.menu-open { root.menu-open = false; return; }
@@ -245,6 +255,7 @@ export component Overlay inherits Window {
                     root.colors-open = false;
                     if root.texting { root.commit-text(); return; }
                     if root.editing && root.inside(mx, my) {
+                        if root.tool == 9 { root.g-sel = root.sel; root.gx = mx; root.gy = my; root.moving = true; return; }
                         if root.tool == 6 {
                             root.text-x = mx; root.text-y = my; root.texting = true;
                             ti.focus();
@@ -261,6 +272,7 @@ export component Overlay inherits Window {
                     root.sx = mx; root.sy = my; root.dragging = true; root.has-sel = false;
                     root.sel = { x: mx, y: my, w: 0, h: 0 };
                 } else if ev.kind == PointerEventKind.up {
+                    if root.moving { root.moving = false; root.sel-changed(root.sel); return; }
                     if root.drawing { root.drawing = false; root.draw-end(); return; }
                     if !root.dragging { return; }
                     root.dragging = false;
@@ -275,6 +287,8 @@ export component Overlay inherits Window {
             moved => {
                 if root.dragging {
                     root.sel = { x: min(sx, mx), y: min(sy, my), w: abs(mx - sx) + 1, h: abs(my - sy) + 1 };
+                } else if root.moving {
+                    root.sel = root.resized(root.g-sel, 3, 0, mx - root.gx, my - root.gy);
                 } else if root.drawing { root.draw-move(mx, my); }
             }
     }
@@ -332,12 +346,7 @@ export component Overlay inherits Window {
     keys := FocusScope {
         x: 0; y: 0; width: 0; height: 0;
         key-pressed(ev) => {
-            if ev.text == Key.Escape {
-                if root.texting { root.texting = false; ti.text = ""; keys.focus(); return accept; }
-                if root.picking || root.colors-open || root.menu-open { root.picking = false; root.colors-open = false; root.menu-open = false; return accept; }
-                root.cancel();
-                return accept;
-            }
+            if ev.text == Key.Escape { root.escape(); return accept; }
             if ev.text == Key.Return && root.has-sel {
                 if root.editing { root.act("deliver"); } else { root.done = true; root.finished(root.sel); }
                 return accept;
@@ -385,19 +394,21 @@ export component Overlay inherits Window {
         tbl := HorizontalLayout {
             padding: 4px;
             spacing: 2px;
-            for t[i] in [
-                { icon: @image-url("icons/arrow.svg"), tip: "Стрелка" },
-                { icon: @image-url("icons/line.svg"), tip: "Линия" },
-                { icon: @image-url("icons/pen.svg"), tip: "Карандаш" },
-                { icon: @image-url("icons/marker.svg"), tip: "Маркер" },
-                { icon: @image-url("icons/rect.svg"), tip: "Прямоугольник" },
-                { icon: @image-url("icons/ellipse.svg"), tip: "Овал" },
-                { icon: @image-url("icons/text.svg"), tip: "Текст" },
-                { icon: @image-url("icons/number.svg"), tip: "Номер" },
-                { icon: @image-url("icons/blur.svg"), tip: "Размытие" },
+            // id — номер инструмента (0–8 — рисование, как TOOLS в editor_ui.rs; 9 — «Рука», первая в ряду)
+            for t in [
+                { id: 9, icon: @image-url("icons/hand.svg"), tip: "Рука — двигать рамку" },
+                { id: 0, icon: @image-url("icons/arrow.svg"), tip: "Стрелка" },
+                { id: 1, icon: @image-url("icons/line.svg"), tip: "Линия" },
+                { id: 2, icon: @image-url("icons/pen.svg"), tip: "Карандаш" },
+                { id: 3, icon: @image-url("icons/marker.svg"), tip: "Маркер" },
+                { id: 4, icon: @image-url("icons/rect.svg"), tip: "Прямоугольник" },
+                { id: 5, icon: @image-url("icons/ellipse.svg"), tip: "Овал" },
+                { id: 6, icon: @image-url("icons/text.svg"), tip: "Текст" },
+                { id: 7, icon: @image-url("icons/number.svg"), tip: "Номер" },
+                { id: 8, icon: @image-url("icons/blur.svg"), tip: "Размытие" },
             ]: IconButton {
-                icon: t.icon; tip: t.tip; checked: root.tool == i;
-                clicked => { root.commit-text(); root.tool = i; }
+                icon: t.icon; tip: t.tip; checked: root.tool == t.id;
+                clicked => { root.commit-text(); root.tool = t.id; }
             }
             Rectangle { width: 1px; background: Theme.separator; }
             Slider {
