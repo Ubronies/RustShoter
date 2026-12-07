@@ -2,13 +2,18 @@
 use crate::{flow, overlay, tray, Cfg, PickPanel, SettingsWindow, Theme};
 use rustshoter::filename::{self, NameCtx, PRESETS};
 use rustshoter::hotkeys::{self, Action};
-use rustshoter::settings::{CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
+use rustshoter::settings::{AppTheme, CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
 use rustshoter::winsys;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 
+/// Тёмные ли окна программы: выбор в «Общих», по умолчанию — как в Windows.
+pub fn ui_dark() -> bool {
+    match flow::settings().theme { AppTheme::Light => false, AppTheme::Dark => true, AppTheme::System => system_dark() }
+}
+
 /// Тёмная тема приложений в Windows (Параметры → Персонализация → Цвета).
-pub fn system_dark() -> bool {
+fn system_dark() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     let w = rustshoter::winsys::wide;
     let (key, name) = (w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w("AppsUseLightTheme"));
@@ -124,6 +129,7 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_autostart(s.autostart);
     cfg.set_check_updates(s.check_updates);
     cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
+    cfg.set_theme(s.theme as i32);
     cfg.set_hotkeys(strings(hotkey_list(&s.hotkeys)));
     cfg.set_mouse_shot(s.mouse_both_screenshot);
     cfg.set_mouse_video(s.mouse_both_video);
@@ -152,6 +158,7 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.autostart = cfg.get_autostart();
     s.check_updates = cfg.get_check_updates();
     s.tray_click = [TrayClick::ShowPanel, TrayClick::Region, TrayClick::Video][cfg.get_tray_click().clamp(0, 2) as usize];
+    s.theme = [AppTheme::System, AppTheme::Light, AppTheme::Dark][cfg.get_theme().clamp(0, 2) as usize];
     s.mouse_both_screenshot = cfg.get_mouse_shot();
     s.mouse_both_video = cfg.get_mouse_video();
     s.also_save_file = cfg.get_also_save();
@@ -224,6 +231,12 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
             if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShoter", &format!("Автозапуск: {e}")); }
         }
         if now.silent != before.silent { tray::set_silent(now.silent); }
+        if now.theme != before.theme {
+            // окно настроек — сразу; остальные окна берут тему при следующем показе
+            let dark = ui_dark();
+            w.global::<Theme>().set_dark(dark);
+            w.set_mica(window_chrome(w.window(), dark));
+        }
         if (now.mouse_both_screenshot, now.mouse_both_video) != (before.mouse_both_screenshot, before.mouse_both_video) { apply_hotkeys(&cfg); }
     });
     cfg.on_record_start(|_| hotkeys::unregister_all());
@@ -296,7 +309,7 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let ww = w.as_weak();
     let show: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
         let Some(w) = ww.upgrade() else { return };
-        let dark = system_dark();
+        let dark = ui_dark();
         w.global::<Theme>().set_dark(dark);
         w.global::<Theme>().set_win10(winsys::is_win10());
         let cfg = w.global::<Cfg>();
@@ -393,7 +406,7 @@ pub fn show_pick_panel() {
         Some(p)
     });
     let Some(p) = p else { return };
-    p.global::<Theme>().set_dark(system_dark());
+    p.global::<Theme>().set_dark(ui_dark());
     p.global::<Theme>().set_win10(winsys::is_win10());
     // окно создаётся один раз — каждый показ у текущего курсора
     p.window().set_position(slint::PhysicalPosition::new(x, y));

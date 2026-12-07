@@ -116,7 +116,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     let (x, y) = panel_pos(ar, size, mon.rect);
     overlay::place_next(x, y, size.0 as u32, size.1 as u32);
     let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShoter", "Панель записи не открылась") };
-    panel.global::<Theme>().set_dark(crate::settings_ui::system_dark());
+    panel.global::<Theme>().set_dark(crate::settings_ui::ui_dark());
     panel.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
     panel.set_has_mic(s.mic.is_some());
     panel.on_begin(start_recording);
@@ -183,6 +183,7 @@ fn start_recording() {
                 }
             }
             ses.panel.set_started(true);
+            tray::set_recording(true);
             ses.timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), tick);
         }))
     });
@@ -213,6 +214,7 @@ fn tick() {
 /// Закрыть сессию и отдать запись (если шла).
 fn end_session() -> Option<Recording> {
     crate::draw_layer::hide();
+    tray::set_recording(false);
     let mut s = S.with(|c| c.borrow_mut().take())?;
     s.timer.stop();
     let _ = s.panel.hide();

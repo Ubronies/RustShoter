@@ -113,7 +113,7 @@ pub fn show() {
         Some(w)
     });
     let Some(w) = w else { return };
-    let dark = settings_ui::system_dark();
+    let dark = settings_ui::ui_dark();
     w.global::<Theme>().set_dark(dark);
     w.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
     w.set_status("".into());

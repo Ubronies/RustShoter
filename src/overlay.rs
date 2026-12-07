@@ -185,7 +185,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
 pub fn prepare(shot: &Shot) -> Overlay {
     let (w, h) = (shot.image.width(), shot.image.height());
     let ui = window();
-    ui.global::<crate::Theme>().set_dark(crate::settings_ui::system_dark());
+    ui.global::<crate::Theme>().set_dark(crate::settings_ui::ui_dark());
     ui.set_done(false);
     ui.set_has_sel(false);
     ui.set_editing(false);

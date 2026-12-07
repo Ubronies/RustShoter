@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TrayClick { #[default] ShowPanel, Region, Video }
 
+/// Тема окон программы.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AppTheme { #[default] System, Light, Dark }
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ImageFormat { #[default] Png, Jpeg, Webp }
 
@@ -68,6 +72,7 @@ pub struct Settings {
     pub autostart: bool,
     pub check_updates: bool,
     pub tray_click: TrayClick,
+    pub theme: AppTheme,
     pub hotkeys: Hotkeys,
     pub mouse_both_screenshot: bool,
     pub mouse_both_video: bool,
@@ -108,6 +113,7 @@ impl Default for Settings {
             autostart: true,
             check_updates: true,
             tray_click: TrayClick::ShowPanel,
+            theme: AppTheme::System,
             hotkeys: Hotkeys::default(),
             mouse_both_screenshot: false,
             mouse_both_video: false,
@@ -233,6 +239,8 @@ mod tests {
         assert!(s.silent);
         assert_eq!(s.video_quality, VideoQuality::FullHd30);
         assert_eq!(s.mic, Some(String::new()));
+        // темы в старом файле нет — как в системе
+        assert_eq!(s.theme, AppTheme::System);
     }
 
     #[test]

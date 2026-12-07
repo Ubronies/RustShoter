@@ -26,6 +26,7 @@ thread_local! {
     static WND: Cell<HWND> = const { Cell::new(null_mut()) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
     static SILENT: Cell<bool> = const { Cell::new(false) };
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
@@ -105,7 +106,15 @@ pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
 /// Галочка «Тихий режим» в меню.
 pub fn set_silent(on: bool) { SILENT.with(|s| s.set(on)); }
 
-/// Панель задач светлая — для темы меню трея.
+/// Идёт запись видео — в значке трея загорается красная точка.
+pub fn set_recording(on: bool) {
+    if RECORDING.with(|r| r.replace(on)) == on { return; }
+    let h = WND.with(Cell::get);
+    // SAFETY: окно-невидимка наше, значок уже добавлен
+    if !h.is_null() { unsafe { set_icon(h, NIM_MODIFY) }; }
+}
+
+/// Светлая панель задач → тёмный значок, тёмная → белый; и тема меню трея.
 fn light_taskbar() -> bool {
     let (key, val) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
     let (mut v, mut n) = (0u32, 4u32);
@@ -118,8 +127,10 @@ unsafe fn set_icon(h: HWND, op: u32) {
     let mut d = data(h);
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    // SAFETY: цветной значок программы (id 1 из build.rs); размер — как у значков трея
-    d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
+    // id из build.rs: 2/3 — белый/чёрный, 4/5 — они же с красной точкой записи
+    let id: usize = if light_taskbar() { 3 } else { 2 } + if RECORDING.with(Cell::get) { 2 } else { 0 };
+    // SAFETY: иконки положены в ресурсы build.rs; размер — как у значков трея
+    d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), id as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
     put(&mut d.szTip, "RustShoter");
     unsafe { Shell_NotifyIconW(op, &d) };
 }
@@ -228,6 +239,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
             },
             _ => {}
         },
+        WM_SETTINGCHANGE => unsafe { set_icon(h, NIM_MODIFY) }, // могла смениться тема панели задач
         m if m != 0 && m == TASKBAR.with(Cell::get) => unsafe { set_icon(h, NIM_ADD) },
         _ => return unsafe { DefWindowProcW(h, msg, w, l) },
     }
