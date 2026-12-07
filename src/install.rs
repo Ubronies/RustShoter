@@ -135,6 +135,14 @@ pub fn uninstall() {
     if message("Удалить RustShoter?\n\nСкриншоты и видео останутся в своих папках.", MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
     crate::tray::ask_running_to_quit();
     let _ = winsys::set_autostart(false);
+    // задачу «с правами администратора» удаляет администратор — одно окно UAC
+    if rustshoter::admintask::exists() {
+        if winsys::is_elevated() {
+            let _ = rustshoter::admintask::delete();
+        } else if let Ok(e) = std::env::current_exe() {
+            winsys::run_elevated(&e, &format!("{} off", rustshoter::admintask::TASK_ARG));
+        }
+    }
     let _ = std::fs::remove_file(shortcut_path());
     let _ = std::fs::remove_file(uninstall_shortcut_path());
     let _ = std::fs::remove_dir(rusty_inc()); // только если там больше нет моих программ

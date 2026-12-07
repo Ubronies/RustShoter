@@ -8,6 +8,10 @@ export global Cfg {
     in-out property <bool> silent;
     in-out property <bool> silent-auto;
     in-out property <bool> autostart;
+    // пользователь — администратор; «с правами администратора» включено
+    in property <bool> admin-member;
+    in property <bool> admin-start;
+    callback set-admin-start(bool);
     in-out property <bool> check-updates;
     // 0 — панель выбора, 1 — скриншот области, 2 — запись видео
     in-out property <int> tray-click;
@@ -208,6 +212,12 @@ component GeneralPage inherits VerticalLayout {
             Row {
                 title: "Запускать при старте Windows";
                 Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+            }
+            if Cfg.admin-member: Sep {}
+            if Cfg.admin-member: Row {
+                title: "Запускать с правами администратора";
+                hint: "Иначе PrtScr не срабатывает, пока активно окно программы, запущенной от администратора. Окно UAC — только один раз.";
+                Toggle { on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
             }
             Sep {}
             Row {

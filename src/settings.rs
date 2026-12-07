@@ -69,6 +69,8 @@ pub struct Settings {
     pub silent: bool,
     pub silent_auto_fullscreen: bool,
     pub autostart: bool,
+    /// стартовать с правами администратора (через задачу планировщика, без окна UAC)
+    pub admin_start: bool,
     pub check_updates: bool,
     pub tray_click: TrayClick,
     pub theme: AppTheme,
@@ -109,6 +111,7 @@ impl Default for Settings {
             silent: false,
             silent_auto_fullscreen: true,
             autostart: true,
+            admin_start: true,
             check_updates: true,
             tray_click: TrayClick::ShowPanel,
             theme: AppTheme::System,
@@ -292,6 +295,7 @@ mod tests {
         assert_eq!(s.hotkeys.pause, "Shift+Pause");
         assert_eq!(s.hotkeys.draw, "Ctrl+Shift+D");
         assert!(s.autostart && s.always_editor && s.show_cursor && !s.silent);
+        assert!(s.admin_start, "с правами администратора по умолчанию: иначе PrtScr глохнет над админскими окнами");
         assert_eq!(s.format, ImageFormat::Png);
         assert!(s.shots_dir.ends_with("RustShoter"));
     }

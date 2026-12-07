@@ -21,17 +21,29 @@ mod test_ui;
 use tray::TrayCmd;
 use rustshoter::hotkeys::Action;
 use rustshoter::settings::TrayClick;
+use rustshoter::{admintask, winsys};
 
 fn main() {
     if std::env::args().any(|a| a == install::UNINSTALL_ARG) { return install::uninstall(); }
+    let args: Vec<String> = std::env::args().collect();
+    // помощник, запущенный через UAC: создать или удалить задачу «с правами администратора»
+    if let Some(i) = args.iter().position(|a| a == admintask::TASK_ARG) {
+        std::process::exit(set_admin_task(args.get(i + 1).is_some_and(|v| v == "on")).is_err() as i32);
+    }
     // запуск после обновления: прошлая версия могла не успеть уйти (до 0.3.5 бывало подвисала) — попросить её закрыться
     if std::env::args().any(|a| a == install::ABOUT_ARG) { tray::ask_running_to_quit(); }
+    // первый запуск: файла настроек ещё нет (смотрим до того, как его может записать отказ в UAC)
+    let first_run = !rustshoter::settings::Settings::path().exists();
+    if args.iter().any(|a| a == admintask::AFTER_ARG) {
+        // нас запустила задача: прошлая копия как раз уходит
+        tray::wait_gone();
+    } else if restart_as_admin() {
+        return;
+    }
     if !tray::single() { return; }
     if rustshoter::settings::migrate_old_name() {
         let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
     }
-    // первый запуск: файла настроек ещё нет
-    let first_run = !rustshoter::settings::Settings::path().exists();
     if install::is_installed() {
         // версия в «Приложениях» и путь автозапуска — к этой копии
         install::refresh_icons_if_updated();
@@ -89,6 +101,32 @@ fn main() {
     // окон может не быть вовсе: программа живёт в трее
     slint::run_event_loop_until_quit().expect("цикл событий");
     tray::exit_now();
+}
+
+/// Создать (для установленного exe) или удалить задачу. Нужны права администратора.
+fn set_admin_task(on: bool) -> Result<(), String> {
+    if on { admintask::create(&install::installed_exe()) } else { admintask::delete() }
+}
+
+/// Обычный запуск у администратора, когда включено «с правами администратора»: перезапуститься через задачу
+/// и выйти (true). Без прав PrtScr глохнет над окнами, запущенными от администратора (UIPI).
+fn restart_as_admin() -> bool {
+    // уже запущенная копия сама покажет настройки; сборки не из папки установки задачу не трогают
+    if winsys::is_elevated() || !winsys::in_admin_group() || !install::is_installed() || tray::running() { return false; }
+    if !rustshoter::settings::Settings::load().admin_start { return false; }
+    if !admintask::exists() {
+        // первый раз: задачу создаёт администратор — одно окно UAC
+        let made = std::env::current_exe().ok()
+            .and_then(|e| winsys::run_elevated(&e, &format!("{} on", admintask::TASK_ARG))) == Some(0);
+        if !made {
+            // отказались — больше не спрашиваем; включить можно в настройках
+            let mut s = rustshoter::settings::Settings::load();
+            s.admin_start = false;
+            let _ = s.save();
+            return false;
+        }
+    }
+    admintask::run()
 }
 
 fn later(a: Action) { slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a)); }

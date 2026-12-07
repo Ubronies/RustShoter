@@ -130,3 +130,55 @@ pub fn disable_snipping_prtscr() -> io::Result<()> {
     // SAFETY: DWORD по указателю, 4 байта
     check(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), REG_DWORD, (&zero as *const u32).cast(), 4) })
 }
+
+/// Тип токена: 1 — обычный (UAC выключен или не администратор), 2 — повышенный, 3 — урезанный администратор.
+fn elevation_type() -> i32 {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevationType, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: свой токен, закрываем сами; выход — i32 своего размера
+    unsafe {
+        let mut tok = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 { return 1; }
+        let (mut t, mut n) = (1i32, 0u32);
+        GetTokenInformation(tok, TokenElevationType, (&mut t as *mut i32).cast(), 4, &mut n);
+        CloseHandle(tok);
+        t
+    }
+}
+
+/// Запущены с правами администратора (UAC их включил).
+pub fn is_elevated() -> bool { elevation_type() == 2 }
+
+/// Пользователь — администратор, которому права даёт UAC (без чужого пароля).
+pub fn in_admin_group() -> bool { matches!(elevation_type(), 2 | 3) }
+
+/// Запустить с правами администратора (окно UAC) и дождаться; None — в UAC отказались, иначе код выхода.
+pub fn run_elevated(exe: &std::path::Path, args: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
+    // SAFETY: строки живут до конца функции; хэндл процесса закрываем сами
+    unsafe {
+        let mut si: SHELLEXECUTEINFOW = std::mem::zeroed();
+        si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        si.fMask = SEE_MASK_NOCLOSEPROCESS;
+        (si.lpVerb, si.lpFile, si.lpParameters, si.nShow) = (verb.as_ptr(), file.as_ptr(), params.as_ptr(), 1);
+        if ShellExecuteExW(&mut si) == 0 || si.hProcess.is_null() { return None; }
+        WaitForSingleObject(si.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(si.hProcess, &mut code);
+        CloseHandle(si.hProcess);
+        Some(code)
+    }
+}
+
+#[cfg(test)]
+mod elevation_tests {
+    #[test]
+    fn elevated_implies_admin() {
+        // повышенный процесс всегда у администратора; обратное — не обязательно
+        assert!(!super::is_elevated() || super::in_admin_group());
+    }
+}

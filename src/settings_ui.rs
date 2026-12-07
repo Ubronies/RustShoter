@@ -127,6 +127,8 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_silent(s.silent);
     cfg.set_silent_auto(s.silent_auto_fullscreen);
     cfg.set_autostart(s.autostart);
+    cfg.set_admin_member(winsys::in_admin_group());
+    cfg.set_admin_start(s.admin_start);
     cfg.set_check_updates(s.check_updates);
     cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
     cfg.set_theme(s.theme as i32);
@@ -270,6 +272,33 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
             flow::update(|s| s.shots_dir = p.clone());
             w.global::<Cfg>().set_shots_dir(p.to_string_lossy().as_ref().into());
         }
+    });
+    let ww = w.as_weak();
+    cfg.on_set_admin_start(move |on| {
+        let ww = ww.clone();
+        // UAC ждём не в потоке окна
+        std::thread::spawn(move || {
+            let elevated = winsys::is_elevated();
+            let ok = if elevated {
+                let exe = crate::install::installed_exe();
+                if on { rustshoter::admintask::create(&exe) } else { rustshoter::admintask::delete() }.is_ok()
+            } else if on {
+                std::env::current_exe().ok().and_then(|e| winsys::run_elevated(&e, &format!("{} on", rustshoter::admintask::TASK_ARG))) == Some(0)
+            } else {
+                // shortcut: выключение без прав не удаляет задачу (лишнее окно UAC) — она просто не используется
+                true
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if !ok { tray::toast("RustShoter", "Не получилось: права администратора не выданы"); return; }
+                flow::update(|s| s.admin_start = on);
+                if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_admin_start(on); }
+                // включили без прав — сразу перезапуститься с ними
+                if on && !elevated && crate::install::is_installed() {
+                    tray::release();
+                    if rustshoter::admintask::run() { tray::exit_now(); }
+                }
+            });
+        });
     });
     let ww = w.as_weak();
     cfg.on_disable_snipping(move || {

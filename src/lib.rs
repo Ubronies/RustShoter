@@ -2,6 +2,7 @@
 pub mod editor;
 pub mod settings;
 pub mod winsys;
+pub mod admintask;
 pub mod filename;
 pub mod hotkeys;
 pub mod hdr;

@@ -64,6 +64,21 @@ pub fn single() -> bool {
     }
 }
 
+/// Уже запущена копия (с любыми правами: окно трея видно всем).
+pub fn running() -> bool {
+    let class = wide(CLASS);
+    // SAFETY: имя класса — строка с NUL
+    !unsafe { FindWindowW(class.as_ptr(), null()) }.is_null()
+}
+
+/// Подождать до 10 с, пока прошлая копия уйдёт (её перезапускают с правами администратора).
+pub fn wait_gone() {
+    for _ in 0..100 {
+        if !running() { return; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Показывать ли в меню «Установить в систему».
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
 
@@ -105,7 +120,10 @@ pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
         RegisterClassW(&wc);
         let h = CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         WND.with(|w| w.set(h));
-        TASKBAR.with(|t| t.set(RegisterWindowMessageW(tb.as_ptr())));
+        let taskbar = RegisterWindowMessageW(tb.as_ptr());
+        TASKBAR.with(|t| t.set(taskbar));
+        // с правами администратора: иначе UIPI не пропустит команды от обычной копии и пересоздание значка
+        for m in [WM_SHOW, WM_EXIT, taskbar] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
         set_icon(h, NIM_ADD);
     }
 }
