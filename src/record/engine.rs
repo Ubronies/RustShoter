@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::encoder::*;
 use windows_capture::frame::Frame;
-use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
@@ -184,10 +184,16 @@ impl Recording {
         };
 
         let item = Monitor::from_raw_hmonitor(hmonitor(mon));
-        let cursor = if s.show_cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+        // Windows 10 не умеет часть настроек захвата — там оставляем системные значения, иначе захват не стартует
+        let ok = |f: fn() -> Result<bool, windows_capture::graphics_capture_api::Error>| f().unwrap_or(false);
+        let cursor = if !ok(GraphicsCaptureApi::is_cursor_settings_supported) { CursorCaptureSettings::Default }
+            else if s.show_cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+        let border = if ok(GraphicsCaptureApi::is_border_settings_supported) { DrawBorderSettings::WithoutBorder } else { DrawBorderSettings::Default };
+        let interval = if ok(GraphicsCaptureApi::is_minimum_update_interval_supported) {
+            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(500 / fps as u64))
+        } else { MinimumUpdateIntervalSettings::Default };
         let cs = CaptureSettings::new(
-            item, cursor, DrawBorderSettings::WithoutBorder, SecondaryWindowSettings::Default,
-            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(500 / fps as u64)), DirtyRegionSettings::Default,
+            item, cursor, border, SecondaryWindowSettings::Default, interval, DirtyRegionSettings::Default,
             ColorFormat::Bgra8, Job { inner: inner.clone(), crop, out, frame_ticks: 10_000_000 / fps as i64 },
         );
         match Grabber::start_free_threaded(cs) {

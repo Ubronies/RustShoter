@@ -68,7 +68,8 @@ fn reg_dword(name: &str, val: u32) {
 }
 
 /// Новая версия установленной программы запущена впервые — Windows показывает старый значок из своего кэша
-/// («Пуск», Проводник, панель задач). `ie4uinit -show` просит её перечитать значки.
+/// («Пуск», Проводник, панель задач). Пересоздаём ярлыки (заодно появится «Удалить», если его не было)
+/// и `ie4uinit -show` просит Windows перечитать значки. В фоне: PowerShell для ярлыков небыстрый.
 pub fn refresh_icons_if_updated() {
     let (k, n) = (wide(UNINSTALL_KEY), wide("DisplayVersion"));
     let mut buf = [0u16; 32];
@@ -77,7 +78,19 @@ pub fn refresh_icons_if_updated() {
     let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
     let old = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
     if r == 0 && old == env!("CARGO_PKG_VERSION") { return; }
-    let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
+    std::thread::spawn(|| {
+        // удаляем и создаём заново: перезапись того же .lnk «Пуск» может не заметить
+        let _ = std::fs::remove_file(shortcut_path());
+        let _ = std::fs::remove_file(uninstall_shortcut_path());
+        let _ = shortcuts(&installed_exe());
+        let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
+    });
+}
+
+fn shortcuts(target: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(rusty_inc()).map_err(|e| e.to_string())?;
+    shortcut(&shortcut_path(), target, "", "RustShoter — скриншоты")?;
+    shortcut(&uninstall_shortcut_path(), target, UNINSTALL_ARG, "Удалить RustShoter")
 }
 
 /// Запись в «Параметры → Приложения» (и «Удалить» в контекстном меню ярлыка в «Пуске»).
@@ -101,9 +114,7 @@ pub fn install() -> Result<PathBuf, String> {
     let target = installed_exe();
     std::fs::create_dir_all(install_dir()).map_err(|e| e.to_string())?;
     if !same(&me, &target) { std::fs::copy(&me, &target).map_err(|e| format!("не скопировался exe: {e}"))?; }
-    std::fs::create_dir_all(rusty_inc()).map_err(|e| e.to_string())?;
-    shortcut(&shortcut_path(), &target, "", "RustShoter — скриншоты")?;
-    shortcut(&uninstall_shortcut_path(), &target, UNINSTALL_ARG, "Удалить RustShoter")?;
+    shortcuts(&target)?;
     register_uninstall();
     Ok(target)
 }

@@ -87,7 +87,13 @@ fn panel_pos(area: Rect, size: (i32, i32), mon: Rect) -> (i32, i32) {
     (area.left.clamp(mon.left, mon.right - size.0), y.clamp(mon.top, mon.bottom - size.1))
 }
 
-/// Пунктирная красная рамка вокруг области (снаружи, 3 px), в запись не попадает.
+/// Панель залезает в записываемую область (запись на весь экран)? Только тогда её прячем от захвата:
+/// спрятанное окно не видно и через Parsec/AnyDesk/RDP, а вне области оно в видео и так не попадёт.
+fn inside(area: Rect, (x, y): (i32, i32), (w, h): (i32, i32)) -> bool {
+    x < area.right && x + w > area.left && y < area.bottom && y + h > area.top
+}
+
+/// Пунктирная красная рамка вокруг области (снаружи, 3 px) — в кадр не входит, поэтому от захвата не прячем.
 fn frame(mon: &MonitorInfo, a: (u32, u32, u32, u32)) -> Option<Layered> {
     use tiny_skia::*;
     let pad = 3.0;
@@ -99,7 +105,6 @@ fn frame(mon: &MonitorInfo, a: (u32, u32, u32, u32)) -> Option<Layered> {
     p.set_color_rgba8(0xe5, 0x48, 0x3b, 255);
     pm.stroke_path(&PathBuilder::from_rect(r), &p, &stroke, Transform::identity(), None);
     let l = Layered::new()?;
-    l.exclude_from_capture();
     l.show(mon.rect.left + a.0 as i32 - pad as i32, mon.rect.top + a.1 as i32 - pad as i32, &pm);
     Some(l)
 }
@@ -113,6 +118,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
         right: mon.rect.left + (area.0 + area.2) as i32, bottom: mon.rect.top + (area.1 + area.3) as i32,
     };
     let (x, y) = panel_pos(ar, size, mon.rect);
+    let hide = inside(ar, (x, y), size);
     overlay::place_next(x, y, size.0 as u32, size.1 as u32);
     let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShoter", "Панель записи не открылась") };
     panel.global::<Theme>().set_dark(crate::settings_ui::ui_dark());
@@ -140,9 +146,11 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     // окно winit появляется на следующем проходе цикла: тогда прячем его от захвата и только потом пишем
     slint::Timer::single_shot(Duration::from_millis(60), move || {
         let immediately = S.with(|c| c.borrow().as_ref().map(|s| {
-            let h = overlay::hwnd_of(s.panel.window());
-            // SAFETY: окно панели живо, пока жива сессия
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE) };
+            if hide {
+                let h = overlay::hwnd_of(s.panel.window());
+                // SAFETY: окно панели живо, пока жива сессия
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE) };
+            }
             true
         }));
         if immediately == Some(true) && s.record_immediately { start_recording(); }
@@ -187,7 +195,8 @@ fn start_recording() {
         }))
     });
     if let Some(Err(e)) = started {
-        S.with(|c| c.borrow_mut().take());
+        // окно панели живёт, пока его не спрятали: без hide оставался «призрак» с мёртвыми кнопками
+        end_session();
         tray::toast("RustShoter", &format!("Запись не началась: {e}"));
     }
 }
@@ -296,6 +305,15 @@ mod tests {
         assert_eq!(panel_pos(mon, size, mon), (0, 1018));
         // не вылезает вправо
         assert_eq!(panel_pos(Rect { left: 1800, top: 100, right: 1900, bottom: 200 }, size, mon), (1620, 212));
+    }
+
+    #[test]
+    fn panel_hidden_from_capture_only_inside_area() {
+        let mon = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let area = Rect { left: 100, top: 100, right: 900, bottom: 600 };
+        assert!(!inside(area, (100, 612), (300, 50)));
+        assert!(!inside(area, (100, 50), (300, 50))); // вплотную над областью
+        assert!(inside(mon, (0, 1018), (300, 50)));
     }
 
     #[test]

@@ -32,12 +32,6 @@ impl Layered {
 
     pub fn hwnd(&self) -> HWND { self.0 }
 
-    /// Не попадать в запись экрана и скриншоты (Windows 10 2004+).
-    pub fn exclude_from_capture(&self) {
-        // SAFETY: своё окно
-        unsafe { SetWindowDisplayAffinity(self.0, WDA_EXCLUDEFROMCAPTURE) };
-    }
-
     /// Поставить картинку (с прозрачностью) левым верхним углом в (x, y) экрана и показать.
     pub fn show(&self, x: i32, y: i32, pm: &Pixmap) {
         let (w, h) = (pm.width() as i32, pm.height() as i32);
