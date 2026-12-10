@@ -174,8 +174,13 @@ fn key_step(combos: &[(Combo, Action)], pressed: &mut Vec<(u32, bool)>, vk: u32,
     let hit = combos.iter().find(|(c, _)| c.vk == vk && c.mods == mods).map(|(_, a)| *a);
     let was = pressed.iter().position(|&(k, _)| k == vk);
     match (down, was) {
-        (true, Some(i)) => (pressed[i].1, None), // автоповтор удержания
-        (true, None) => { pressed.push((vk, hit.is_some())); (hit.is_some(), hit) }
+        // нажатие всегда новое: отпускание могло до нас не дойти (Windows пропускает хук, пока его
+        // переставляют), и «удержание» съело бы следующий снимок. Автоповтор гасит fire()
+        (true, _) => {
+            if let Some(i) = was { pressed.remove(i); }
+            pressed.push((vk, hit.is_some()));
+            (hit.is_some(), hit)
+        }
         (false, Some(i)) => (pressed.remove(i).1, None),
         // отпускание без нажатия: часть клавиатур шлёт PrtScr только так
         (false, None) => (hit.is_some(), hit),
@@ -189,8 +194,10 @@ unsafe extern "system" fn key_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let (eat, action) = COMBOS.with(|c| PRESSED.with(|p| key_step(&c.borrow(), &mut p.borrow_mut(), k.vkCode, down, mods_now())));
         if let Some(a) = action {
-            // съели клавишу при зажатом Win — Windows откроет «Пуск» на его отпускании; пустая клавиша это гасит
-            if held(VK_LWIN) || held(VK_RWIN) { tap_dummy(); }
+            // пустое нажатие от нас: Windows разрешает выводить на передний план окно того, кто дал последний
+            // ввод, — иначе оверлей откроется без фокуса и Esc уйдёт в чужое окно. Заодно при зажатом Win
+            // не откроется «Пуск»
+            tap_dummy();
             fire(a);
         }
         if eat { return 1; }
@@ -433,9 +440,12 @@ mod tests {
         let prt = VK_SNAPSHOT as u32;
         let combos = [(parse("PrtScr").unwrap(), Action::Region), (parse("Alt+PrtScr").unwrap(), Action::Window)];
         let mut p = Vec::new();
-        // нажатие — снимок, удержание — не новый снимок, отпускание тоже наше
+        // нажатие — снимок, отпускание тоже наше
         assert_eq!(key_step(&combos, &mut p, prt, true, 0), (true, Some(Action::Region)));
-        assert_eq!(key_step(&combos, &mut p, prt, true, 0), (true, None));
+        assert_eq!(key_step(&combos, &mut p, prt, false, 0), (true, None));
+        // отпускание потерялось — следующее нажатие всё равно снимок, а не «удержание»
+        assert_eq!(key_step(&combos, &mut p, prt, true, 0), (true, Some(Action::Region)));
+        assert_eq!(key_step(&combos, &mut p, prt, true, 0), (true, Some(Action::Region)));
         assert_eq!(key_step(&combos, &mut p, prt, false, 0), (true, None));
         // модификатор выбирает своё действие; отпустили Alt раньше PrtScr — отпускание всё равно съедаем
         assert_eq!(key_step(&combos, &mut p, prt, true, MOD_ALT), (true, Some(Action::Window)));

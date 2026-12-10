@@ -208,6 +208,10 @@ pub fn prepare(shot: &Shot) -> Overlay {
 pub fn reveal(ui: &Overlay) {
     if let Err(e) = ui.show() { crate::tray::toast("RustShoter", &format!("Оверлей не открылся: {e}")); }
     no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
+    let hwnd = hwnd_of(ui.window());
+    // клавишу съел наш хук, и Windows сама окно не активирует; право на это дало пустое нажатие из хука
+    // SAFETY: hwnd — наше живое окно
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd as _) };
     let weak = ui.as_weak();
     // Esc, зажатый в момент открытия, не считается: ждём, пока его отпустят
     let held = std::cell::Cell::new(true);
@@ -215,8 +219,11 @@ pub fn reveal(ui: &Overlay) {
         // SAFETY: просто чтение состояния клавиши
         let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0;
         let pressed = down && !held.replace(down);
-        // фокус у самого редактора — он и так получил Esc, второй раз не зовём
-        if let Some(ui) = weak.upgrade().filter(|_| pressed) { if !ui.get_keys_own() { ui.invoke_escape(); } }
+        // фокус у самого редактора — он и так получил Esc, второй раз не зовём. Но «фокус» Slint — внутри окна:
+        // если окно не активно в Windows, Esc до него не дошёл
+        // SAFETY: без аргументов
+        let active = hwnd == 0 || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize == hwnd;
+        if let Some(ui) = weak.upgrade().filter(|_| pressed) { if !(ui.get_keys_own() && active) { ui.invoke_escape(); } }
     }));
 }
 
