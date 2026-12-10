@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -72,6 +73,13 @@ const WM_JOB: u32 = WM_APP + 10;
 
 thread_local! {
     static REGISTERED: RefCell<Vec<(i32, Action)>> = const { RefCell::new(Vec::new()) };
+    /// Все разобранные сочетания: их ловит и клавиатурный хук, даже если RegisterHotKey не дал регистрацию.
+    static COMBOS: RefCell<Vec<(Combo, Action)>> = const { RefCell::new(Vec::new()) };
+    static KB_HOOK: Cell<HHOOK> = const { Cell::new(std::ptr::null_mut()) };
+    /// Клавиши, чьё нажатие хук отдал нам: их отпускание тоже съедаем, повтор при удержании — не новый снимок.
+    static PRESSED: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+    static LAST: Cell<Option<(Action, Instant)>> = const { Cell::new(None) };
+    static REHOOK_TIMER: Cell<usize> = const { Cell::new(0) };
     static MOUSE: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     static HOOK: Cell<HHOOK> = const { Cell::new(std::ptr::null_mut()) };
     static DOWN: Cell<Chord> = const { Cell::new(Chord { left: None, right: None, eat_left: false, eat_right: false }) };
@@ -89,10 +97,23 @@ pub fn start(on_action: impl Fn(Action) + Send + Sync + 'static) {
             // SAFETY: создаём очередь потока до того, как кто-то пошлёт ему сообщение
             unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
             tx.send(unsafe { GetCurrentThreadId() }).unwrap();
+            // SAFETY: события смены активного окна приходят в очередь этого потока (OUTOFCONTEXT)
+            unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
+            // раз в 2 с встаём наверх заново: Windows молча снимает хук, если он однажды не уложился в таймаут
+            // SAFETY: таймер потока без окна — WM_TIMER придёт в эту очередь
+            let periodic = unsafe { SetTimer(std::ptr::null_mut(), 0, 2000, None) };
             // SAFETY: стандартный цикл сообщений потока
             while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
                 match msg.message {
                     WM_HOTKEY => fire_id(msg.wParam as i32),
+                    WM_TIMER => {
+                        if msg.wParam != periodic {
+                            // SAFETY: разовый таймер из on_foreground
+                            unsafe { KillTimer(std::ptr::null_mut(), msg.wParam) };
+                            REHOOK_TIMER.with(|t| t.set(0));
+                        }
+                        rehook_keyboard();
+                    }
                     WM_JOB => {
                         let jobs = std::mem::take(&mut *WORKER.get().unwrap().jobs.lock().unwrap());
                         for j in jobs { j(); }
@@ -105,7 +126,85 @@ pub fn start(on_action: impl Fn(Action) + Send + Sync + 'static) {
     });
 }
 
-fn fire(a: Action) { if let Some(h) = HANDLER.get() { h(a); } }
+fn fire(a: Action) {
+    // одно нажатие может прийти и хуком, и WM_HOTKEY — второе не считаем
+    let now = Instant::now();
+    if LAST.with(|l| l.replace(Some((a, now)))).is_some_and(|(p, t)| p == a && now.duration_since(t).as_millis() < 300) { return; }
+    if let Some(h) = HANDLER.get() { h(a); }
+}
+
+/// Поставить клавиатурный хук заново, чтобы он стал первым в цепочке. Хуки зовутся от последнего
+/// поставленного к первому, а RDP, Parsec и игры ставят свой, когда получают фокус, и съедают PrtScr
+/// раньше RegisterHotKey. Новый ставим до снятия старого — без окна, где клавиша проскочит мимо.
+fn rehook_keyboard() {
+    let old = KB_HOOK.with(Cell::get);
+    let new = if COMBOS.with(|c| c.borrow().is_empty()) { std::ptr::null_mut() } else {
+        // SAFETY: низкоуровневый хук на потоке с циклом сообщений (этот)
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), std::ptr::null_mut(), 0) }
+    };
+    // не поставился — держим старый
+    if new.is_null() && !COMBOS.with(|c| c.borrow().is_empty()) { return; }
+    KB_HOOK.with(|h| h.set(new));
+    // SAFETY: хук наш
+    if !old.is_null() { unsafe { UnhookWindowsHookEx(old) }; }
+}
+
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: windows_sys::Win32::Foundation::HWND, _: i32, _: i32, _: u32, _: u32) {
+    rehook_keyboard();
+    // новое окно ставит свой хук чуть позже, когда обработает активацию, — встаём над ним ещё раз
+    if REHOOK_TIMER.with(Cell::get) == 0 {
+        // SAFETY: разовый таймер потока, снимается в цикле сообщений
+        REHOOK_TIMER.with(|t| t.set(unsafe { SetTimer(std::ptr::null_mut(), 0, 400, None) }));
+    }
+}
+
+fn mods_now() -> u32 {
+    let mut m = 0;
+    if held(VK_CONTROL) { m |= MOD_CONTROL; }
+    if held(VK_MENU) { m |= MOD_ALT; }
+    if held(VK_SHIFT) { m |= MOD_SHIFT; }
+    if held(VK_LWIN) || held(VK_RWIN) { m |= MOD_WIN; }
+    m
+}
+
+/// Событие клавиши → (съесть ли, сработавшее действие). `pressed` — нажатые клавиши из сочетаний
+/// и наше ли было нажатие.
+fn key_step(combos: &[(Combo, Action)], pressed: &mut Vec<(u32, bool)>, vk: u32, down: bool, mods: u32) -> (bool, Option<Action>) {
+    if !combos.iter().any(|(c, _)| c.vk == vk) { return (false, None); }
+    let hit = combos.iter().find(|(c, _)| c.vk == vk && c.mods == mods).map(|(_, a)| *a);
+    let was = pressed.iter().position(|&(k, _)| k == vk);
+    match (down, was) {
+        (true, Some(i)) => (pressed[i].1, None), // автоповтор удержания
+        (true, None) => { pressed.push((vk, hit.is_some())); (hit.is_some(), hit) }
+        (false, Some(i)) => (pressed.remove(i).1, None),
+        // отпускание без нажатия: часть клавиатур шлёт PrtScr только так
+        (false, None) => (hit.is_some(), hit),
+    }
+}
+
+unsafe extern "system" fn key_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: для WH_KEYBOARD_LL lParam — KBDLLHOOKSTRUCT
+        let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let (eat, action) = COMBOS.with(|c| PRESSED.with(|p| key_step(&c.borrow(), &mut p.borrow_mut(), k.vkCode, down, mods_now())));
+        if let Some(a) = action {
+            // съели клавишу при зажатом Win — Windows откроет «Пуск» на его отпускании; пустая клавиша это гасит
+            if held(VK_LWIN) || held(VK_RWIN) { tap_dummy(); }
+            fire(a);
+        }
+        if eat { return 1; }
+    }
+    // SAFETY: передаём дальше по цепочке хуков
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+}
+
+fn tap_dummy() {
+    let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: 0xE8, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    let inputs = [key(0), key(KEYEVENTF_KEYUP)];
+    // SAFETY: два готовых INPUT; 0xE8 не назначен ни одной клавише
+    unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+}
 
 fn fire_id(id: i32) {
     let a = REGISTERED.with(|r| r.borrow().iter().find(|(i, _)| *i == id).map(|(_, a)| *a));
@@ -130,16 +229,20 @@ pub fn register_all(h: &Hotkeys) -> Vec<(Action, Result<(), String>)> {
     ].into_iter().filter(|(_, s)| !s.trim().is_empty()).map(|(a, s)| (a, s.clone())).collect();
     on_worker(move || {
         unregister_here();
-        list.into_iter().enumerate().map(|(i, (a, s))| {
+        let r = list.into_iter().enumerate().map(|(i, (a, s))| {
             let Some(c) = parse(&s) else { return (a, Err(format!("Не понимаю сочетание «{s}»"))) };
             let id = i as i32 + 1;
+            COMBOS.with(|cs| cs.borrow_mut().push((c, a)));
+            // запасной путь, когда хук не видит клавиш (окно с правами выше наших). Не дали — сочетание
+            // всё равно ловит хук, он стоит раньше чужих регистраций
             // SAFETY: NULL-окно — WM_HOTKEY придёт в очередь этого потока
-            if unsafe { RegisterHotKey(std::ptr::null_mut(), id, c.mods | MOD_NOREPEAT, c.vk) } == 0 {
-                return (a, Err("Занято другой программой".into()));
+            if unsafe { RegisterHotKey(std::ptr::null_mut(), id, c.mods | MOD_NOREPEAT, c.vk) } != 0 {
+                REGISTERED.with(|r| r.borrow_mut().push((id, a)));
             }
-            REGISTERED.with(|r| r.borrow_mut().push((id, a)));
             (a, Ok(()))
-        }).collect()
+        }).collect();
+        rehook_keyboard();
+        r
     })
 }
 
@@ -148,6 +251,9 @@ fn unregister_here() {
         // SAFETY: id зарегистрирован этим же потоком
         unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
     });
+    COMBOS.with(|c| c.borrow_mut().clear());
+    PRESSED.with(|p| p.borrow_mut().clear());
+    rehook_keyboard();
 }
 
 pub fn unregister_all() { on_worker(unregister_here); }
@@ -276,8 +382,71 @@ mod tests {
         let r = register_all(&hk);
         unsafe { UnregisterHotKey(std::ptr::null_mut(), 0x7000) };
         unregister_all();
-        assert!(r.iter().any(|(a, e)| *a == Action::Region && e.is_err()));
-        assert!(r.iter().any(|(a, e)| *a == Action::Window && e.is_ok()));
+        // занято чужой регистрацией — не ошибка: сочетание всё равно ловит клавиатурный хук
+        assert!(r.iter().all(|(_, e)| e.is_ok()));
+    }
+
+    #[test]
+    fn bad_combo_reports() {
+        let _g = SERIAL.lock().unwrap();
+        start(|_| {});
+        let hk = Hotkeys { region: "Ctrl+Банан".into(), window: String::new(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new() };
+        let r = register_all(&hk);
+        unregister_all();
+        assert!(r[0].1.is_err());
+    }
+
+    /// Чужой хук (как у RDP) ест клавишу, а наш, поставленный позже, всё равно получает её первым.
+    /// Жмёт настоящие клавиши на рабочем столе — запуск вручную: cargo test --release -- --ignored beats
+    #[test]
+    #[ignore]
+    fn beats_foreign_keyboard_hook() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static HITS: AtomicU32 = AtomicU32::new(0);
+        static FOREIGN: AtomicU32 = AtomicU32::new(0);
+        let _g = SERIAL.lock().unwrap();
+        unsafe extern "system" fn eat_f20(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+            if code == HC_ACTION as i32 && k.vkCode == VK_F20 as u32 { FOREIGN.fetch_add(1, Ordering::SeqCst); return 1; }
+            unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+        }
+        // «RDP»: свой поток с хуком, который съедает F20
+        std::thread::spawn(|| unsafe {
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(eat_f20), std::ptr::null_mut(), 0);
+            let mut m: MSG = std::mem::zeroed();
+            while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {}
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        start(|a| if a == Action::Region { HITS.fetch_add(1, Ordering::SeqCst); });
+        let hk = Hotkeys { region: "F20".into(), window: String::new(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new() };
+        register_all(&hk);
+        let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F20, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+        unsafe { SendInput(2, [key(0), key(KEYEVENTF_KEYUP)].as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        unregister_all();
+        assert_eq!(HITS.load(Ordering::SeqCst), 1, "снимок сработал ровно один раз");
+        assert_eq!(FOREIGN.load(Ordering::SeqCst), 0, "чужой хук клавишу не увидел");
+    }
+
+    #[test]
+    fn key_hook_steps() {
+        let prt = VK_SNAPSHOT as u32;
+        let combos = [(parse("PrtScr").unwrap(), Action::Region), (parse("Alt+PrtScr").unwrap(), Action::Window)];
+        let mut p = Vec::new();
+        // нажатие — снимок, удержание — не новый снимок, отпускание тоже наше
+        assert_eq!(key_step(&combos, &mut p, prt, true, 0), (true, Some(Action::Region)));
+        assert_eq!(key_step(&combos, &mut p, prt, true, 0), (true, None));
+        assert_eq!(key_step(&combos, &mut p, prt, false, 0), (true, None));
+        // модификатор выбирает своё действие; отпустили Alt раньше PrtScr — отпускание всё равно съедаем
+        assert_eq!(key_step(&combos, &mut p, prt, true, MOD_ALT), (true, Some(Action::Window)));
+        assert_eq!(key_step(&combos, &mut p, prt, false, 0), (true, None));
+        // клавиатура шлёт только отпускание
+        assert_eq!(key_step(&combos, &mut p, prt, false, 0), (true, Some(Action::Region)));
+        // чужое сочетание проходит целиком, и его отпускание без Ctrl снимком не становится
+        assert_eq!(key_step(&combos, &mut p, prt, true, MOD_CONTROL), (false, None));
+        assert_eq!(key_step(&combos, &mut p, prt, false, 0), (false, None));
+        assert_eq!(key_step(&combos, &mut p, 0x41, true, 0), (false, None));
+        assert!(p.is_empty());
     }
 
     #[test]
