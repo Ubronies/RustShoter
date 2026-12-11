@@ -54,9 +54,11 @@ fn main() {
         install::register_uninstall();
         let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
     }
-    // рисуем видеокартой (кадр 4K перерисовывается на каждое движение мыши); нет OpenGL — программно
+    // по умолчанию программно: перерисовывается только изменившийся кусок, а OpenGL-драйвер держит ~300 МБ;
+    // видеокартой — по настройке (плавнее на 4K), нет OpenGL — тоже программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(overlay::window_attributes);
-    if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
+    let gpu = rustshoter::settings::Settings::load().gpu_render;
+    if !gpu || sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
     // хвост прошлого обновления
     if let Ok(exe) = std::env::current_exe() { rustshoter::update::cleanup(&exe); }
     rustshoter::capture::warm_up();

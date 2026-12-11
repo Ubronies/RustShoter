@@ -140,6 +140,7 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_admin_member(winsys::in_admin_group());
     cfg.set_admin_start(s.admin_start);
     cfg.set_check_updates(s.check_updates);
+    cfg.set_gpu_render(s.gpu_render);
     cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
     cfg.set_palette(s.palette.index());
     cfg.set_theme(s.theme as i32);
@@ -170,6 +171,7 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.silent_auto_fullscreen = cfg.get_silent_auto();
     s.autostart = cfg.get_autostart();
     s.check_updates = cfg.get_check_updates();
+    s.gpu_render = cfg.get_gpu_render();
     s.tray_click = [TrayClick::ShowPanel, TrayClick::Region, TrayClick::Video][cfg.get_tray_click().clamp(0, 2) as usize];
     s.palette = rustshoter::settings::Palette::from_index(cfg.get_palette());
     s.theme = [AppTheme::System, AppTheme::Light, AppTheme::Dark][cfg.get_theme().clamp(0, 2) as usize];

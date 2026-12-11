@@ -103,6 +103,8 @@ pub struct Settings {
     /// стартовать с правами администратора (через задачу планировщика, без окна UAC)
     pub admin_start: bool,
     pub check_updates: bool,
+    /// OpenGL вместо программной отрисовки: плавнее на 4K, но драйвер держит ~300 МБ. Читается при запуске.
+    pub gpu_render: bool,
     pub tray_click: TrayClick,
     pub theme: AppTheme,
     pub palette: Palette,
@@ -145,6 +147,7 @@ impl Default for Settings {
             autostart: true,
             admin_start: true,
             check_updates: true,
+            gpu_render: false,
             tray_click: TrayClick::ShowPanel,
             theme: AppTheme::System,
             palette: Palette::Rusty,
@@ -274,6 +277,7 @@ mod tests {
         assert_eq!(s.mic, Some(String::new()));
         // темы в старом файле нет — как в системе
         assert_eq!(s.theme, AppTheme::System);
+        assert!(!s.gpu_render, "по умолчанию программная отрисовка");
     }
 
     #[test]

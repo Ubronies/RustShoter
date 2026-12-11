@@ -14,6 +14,7 @@ export global Cfg {
     in property <bool> admin-start;
     callback set-admin-start(bool);
     in-out property <bool> check-updates;
+    in-out property <bool> gpu-render;
     // 0 — панель выбора, 1 — скриншот области, 2 — запись видео
     in-out property <int> tray-click;
     in-out property <int> theme;
@@ -236,6 +237,12 @@ component GeneralPage inherits VerticalLayout {
             Row {
                 title: "Проверять наличие обновлений";
                 Toggle { on: Cfg.check-updates; toggled(v) => { Cfg.check-updates = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Отрисовка видеокартой";
+                hint: "Плавнее выделение на 4K, но программа держит около 300 МБ памяти. Действует после перезапуска.";
+                Toggle { on: Cfg.gpu-render; toggled(v) => { Cfg.gpu-render = v; Cfg.changed(); } }
             }
             Sep {}
             Row {
