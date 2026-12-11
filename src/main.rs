@@ -41,6 +41,9 @@ fn main() {
         return;
     }
     if !tray::single() { return; }
+    rustshoter::log::start();
+    let panic = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| { rustshoter::log::line(&format!("сбой: {p}")); panic(p) }));
     if rustshoter::settings::migrate_old_name() {
         let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
     }

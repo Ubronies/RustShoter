@@ -66,6 +66,7 @@ pub fn on_action(a: Action) {
     };
     let s = settings();
     let mon = capture::monitor_under_cursor();
+    rustshoter::log::line(&format!("{a:?}: монитор под курсором {} {:?}", mon.device, mon.rect));
     if s.silent || (s.silent_auto_fullscreen && foreground_is_fullscreen(&mon)) {
         // тихо: ни окон, ни уведомлений — игра не сворачивается
         let shot = if matches!(mode, overlay::Mode::Desktop) { capture::grab_all(s.show_cursor) } else { capture::grab_monitor(&mon, s.show_cursor) };

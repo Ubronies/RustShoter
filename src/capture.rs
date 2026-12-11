@@ -156,8 +156,8 @@ fn with_gpu<T>(hmon: HMONITOR, f: impl FnOnce(&Gpu, &IDXGIOutput6) -> windows::c
     })
 }
 
-/// Сырой кадр монитора: (байты, ширина, высота, шаг строки, это FP16).
-fn duplicate(gpu: &Gpu, output: &IDXGIOutput6) -> windows::core::Result<(Vec<u8>, u32, u32, usize, bool)> {
+/// Сырой кадр монитора: (байты, ширина, высота, шаг строки, это FP16, поворот монитора по часовой в четвертях).
+fn duplicate(gpu: &Gpu, output: &IDXGIOutput6) -> windows::core::Result<(Vec<u8>, u32, u32, usize, bool, u8)> {
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
     use windows::Win32::Graphics::Dxgi::*;
@@ -166,6 +166,10 @@ fn duplicate(gpu: &Gpu, output: &IDXGIOutput6) -> windows::core::Result<(Vec<u8>
     unsafe {
         // FP16 первым: на HDR-мониторе Windows отдаст его без своей (блёклой) конвертации
         let dup = output.DuplicateOutput1(&gpu.dev, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM])?;
+        // портретный или перевёрнутый монитор: кадр приходит в положении панели, «лёжа»
+        let turns = match dup.GetDesc().Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => 1, DXGI_MODE_ROTATION_ROTATE180 => 2, DXGI_MODE_ROTATION_ROTATE270 => 3, _ => 0,
+        };
         let mut tex = None;
         // первый кадр бывает «пустым» (LastPresentTime == 0) — даём ещё 4 попытки, потом берём что есть
         for attempt in 0..5 {
@@ -198,18 +202,17 @@ fn duplicate(gpu: &Gpu, output: &IDXGIOutput6) -> windows::core::Result<(Vec<u8>
         let pitch = m.RowPitch as usize;
         let data = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize).to_vec();
         gpu.ctx.Unmap(&staging, 0);
-        Ok((data, d.Width, d.Height, pitch, d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT))
+        Ok((data, d.Width, d.Height, pitch, d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT, turns))
     }
 }
 
 pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> {
     let hmon = hmon_of(m);
     // одна повторная попытка — на случай, если сохранённое устройство «протухло»
-    let (data, w, h, pitch, hdr) = with_gpu(hmon, duplicate).or_else(|_| with_gpu(hmon, duplicate))?;
-    let mut image = frame_to_rgba(&data, w, h, pitch, hdr, &m.device);
+    let (data, w, h, pitch, hdr, turns) = with_gpu(hmon, duplicate).or_else(|_| with_gpu(hmon, duplicate))?;
+    let mut image = turn(frame_to_rgba(&data, w, h, pitch, hdr, &m.device), turns);
     if (image.width() as i32, image.height() as i32) != (m.rect.width(), m.rect.height()) {
-        // shortcut: DXGI отдаёт повёрнутый монитор «лёжа»; поворот добавим, когда встретится портретный экран
-        return Err(format!("размер кадра {}x{} не совпал с монитором {:?}", image.width(), image.height(), m.rect));
+        return Err(format!("размер кадра {}x{} (поворот {}°) не совпал с монитором {} {:?}", image.width(), image.height(), turns as u32 * 90, m.device, m.rect));
     }
     if with_cursor {
         if let Some((cur, x, y)) = cursor_image() {
@@ -219,14 +222,26 @@ pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> 
     Ok(Shot { image, origin: (m.rect.left, m.rect.top) })
 }
 
-/// Все мониторы одной картинкой; места, где мониторов нет, прозрачные.
+/// Кадр DXGI в положении панели → как его видит пользователь (монитор повёрнут на `turns` четвертей по часовой).
+fn turn(img: RgbaImage, turns: u8) -> RgbaImage {
+    use image::imageops::{rotate90, rotate180, rotate270};
+    match turns { 1 => rotate90(&img), 2 => rotate180(&img), 3 => rotate270(&img), _ => img }
+}
+
+/// Все мониторы одной картинкой; места, где мониторов нет, прозрачные. Один монитор не снялся —
+/// остальные всё равно в кадре (его место прозрачное), ошибка — только если не снялся ни один.
 pub fn grab_all(with_cursor: bool) -> Result<Shot, String> {
     let ms = monitors();
     let (b, off) = stitch_layout(&ms.iter().map(|m| m.rect).collect::<Vec<_>>());
     let mut image = RgbaImage::new(b.width() as u32, b.height() as u32);
+    let mut errors = Vec::new();
     for (m, (x, y)) in ms.iter().zip(off) {
-        image::imageops::replace(&mut image, &grab_monitor(m, with_cursor)?.image, x as i64, y as i64);
+        match grab_monitor(m, with_cursor) {
+            Ok(s) => image::imageops::replace(&mut image, &s.image, x as i64, y as i64),
+            Err(e) => { crate::log::line(&format!("снимок {}: {e}", m.device)); errors.push(e); }
+        }
     }
+    if errors.len() == ms.len() { return Err(errors.into_iter().next().unwrap_or_else(|| "мониторов нет".into())); }
     Ok(Shot { image, origin: (b.left, b.top) })
 }
 
@@ -361,6 +376,19 @@ mod tests {
         assert_eq!(dst.get_pixel(0, 0).0, [0, 0, 0, 255]);
         assert_eq!(dst.get_pixel(1, 0).0, [128, 128, 128, 255]);
         assert_eq!(dst.get_pixel(1, 1).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn portrait_frame_turned_upright() {
+        // панель 3×2 «лёжа», монитор повёрнут на 90° по часовой: левый верхний пиксель панели — справа вверху
+        let mut img = RgbaImage::new(3, 2);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        let up = turn(img.clone(), 1);
+        assert_eq!(up.dimensions(), (2, 3));
+        assert_eq!(up.get_pixel(1, 0).0, [255, 0, 0, 255]);
+        assert_eq!(turn(img.clone(), 3).get_pixel(0, 2).0, [255, 0, 0, 255]);
+        assert_eq!(turn(img.clone(), 2).get_pixel(2, 1).0, [255, 0, 0, 255]);
+        assert_eq!(turn(img, 0).get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 
     #[test]

@@ -57,6 +57,8 @@ export global Cfg {
     callback changed();
     callback browse-folder();
     callback browse-video-folder();
+    // открыть папку в Проводнике: false — снимки, true — видео
+    callback open-folder(bool);
     callback set-video-name(string);
     // перечитать микрофоны, выходы звука и камеры
     callback refresh-devices();
@@ -304,7 +306,10 @@ component ShotsPage inherits VerticalLayout {
             if Cfg.also-save: Row {
                 title: "Папка";
                 hint: Cfg.shots-dir;
-                Button { text: "Обзор…"; clicked => { Cfg.browse-folder(); } }
+                HorizontalLayout { spacing: 8px;
+                    Button { text: "Открыть"; glyph: "\u{E838}"; clicked => { Cfg.open-folder(false); } }
+                    Button { text: "Обзор…"; clicked => { Cfg.browse-folder(); } }
+                }
             }
             if Cfg.also-save: Sep {}
             if Cfg.also-save: Row {
@@ -447,7 +452,10 @@ component VideoPage inherits VerticalLayout {
             Row {
                 title: "Папка";
                 hint: Cfg.video-dir;
-                Button { text: "Обзор…"; clicked => { Cfg.browse-video-folder(); } }
+                HorizontalLayout { spacing: 8px;
+                    Button { text: "Открыть"; glyph: "\u{E838}"; clicked => { Cfg.open-folder(true); } }
+                    Button { text: "Обзор…"; clicked => { Cfg.browse-video-folder(); } }
+                }
             }
             Sep {}
             Row {

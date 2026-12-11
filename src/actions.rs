@@ -126,6 +126,19 @@ pub fn open(target: &str) {
     if !shell("open", target) { crate::tray::toast("RustShoter", &format!("Не открылось: {target}")); }
 }
 
+/// Проводник с выделенным файлом. Кавычки — вокруг пути, а не всего `/select,…`: иначе (std так кавычит
+/// аргумент с пробелом) Проводник не понимает ключ и открывает «Документы».
+pub fn show_in_folder(file: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+}
+
+/// Открыть папку в Проводнике; нет её — создать (папка по умолчанию появляется только с первым файлом).
+pub fn open_folder(dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
+    open(&dir.to_string_lossy());
+}
+
 /// Распознать текст встроенным распознавателем Windows (языки — из профиля пользователя). Строки — через \n.
 pub fn ocr(img: &RgbaImage) -> Result<String, String> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};

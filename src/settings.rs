@@ -109,7 +109,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             silent: false,
-            silent_auto_fullscreen: true,
+            silent_auto_fullscreen: false,
             autostart: true,
             admin_start: true,
             check_updates: true,

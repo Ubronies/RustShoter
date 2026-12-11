@@ -34,6 +34,11 @@ pub fn to_clipboard(img: &RgbaImage) -> Result<(), String> {
     arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| format!("буфер обмена: {e}"))
 }
 
+/// Файл в буфер обмена (как «Копировать» в Проводнике): вставляется в мессенджер, письмо, папку.
+pub fn file_to_clipboard(path: &std::path::Path) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[path])).map_err(|e| format!("буфер обмена: {e}"))
+}
+
 /// Файл в папке скриншотов по шаблону имени; папку создаёт, существующие файлы не затирает.
 pub fn save_auto(img: &RgbaImage, s: &Settings, title: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&s.shots_dir).map_err(|e| format!("папка {}: {e}", s.shots_dir.display()))?;

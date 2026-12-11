@@ -200,6 +200,8 @@ fn pick_folder(owner: isize, start: &std::path::Path) -> Option<PathBuf> {
     // SAFETY: обычная последовательность COM-диалога выбора папки на UI-потоке
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // папки по умолчанию ещё нет до первого файла — без неё диалог открылся бы в «Документах»
+        let _ = std::fs::create_dir_all(start);
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
         if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&windows::core::HSTRING::from(start.as_os_str()), None) {
@@ -327,6 +329,10 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
             flow::update(|s| s.video_dir = p.clone());
             w.global::<Cfg>().set_video_dir(p.to_string_lossy().as_ref().into());
         }
+    });
+    cfg.on_open_folder(|video| {
+        let s = flow::settings();
+        crate::actions::open_folder(if video { &s.video_dir } else { &s.shots_dir });
     });
     let ww = w.as_weak();
     cfg.on_refresh_devices(move || { if let Some(w) = ww.upgrade() { refresh_devices(&w.global::<Cfg>(), &flow::settings()); } });

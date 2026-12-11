@@ -54,6 +54,7 @@ fn state() -> RecState {
 
 /// Хоткей или кнопка, относящиеся к видео.
 pub fn on_action(a: Action) {
+    rustshoter::log::line(&format!("{a:?}"));
     match next(state(), a) {
         Effect::OpenSelect => { end_session(); select() }
         Effect::Stop => stop(),
@@ -238,8 +239,16 @@ fn stop() {
         let _ = slint::invoke_from_event_loop(move || match r {
             Ok((p, warn)) => {
                 let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let text = match warn { Some(e) => format!("{name}
-Запись прервалась: {e}"), None => name };
+                // видео, как и снимок, сразу в буфере обмена
+                let clip = rustshoter::output::file_to_clipboard(&p).err();
+                let text = match (warn, clip) {
+                    (Some(e), _) => format!("{name}
+Запись прервалась: {e}"),
+                    (None, Some(e)) => format!("{name}
+Не попало в {e}"),
+                    (None, None) => format!("{name}
+Скопировано в буфер обмена"),
+                };
                 tray::toast_file("Видео сохранено", &text, p.clone());
             }
             Err(e) => tray::toast("RustShoter", &format!("Видео не сохранилось: {e}")),
