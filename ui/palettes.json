@@ -1,0 +1,130 @@
+{
+  "Focus": {
+    "dark": {
+      "backdrop-top": "#17263a",
+      "backdrop-bottom": "#101a2b",
+      "card": "#1c2a3e",
+      "rail": "#111d2e",
+      "text": "#edf3fd",
+      "secondary": "#c7d2e3",
+      "tertiary": "#a8b7cc",
+      "accent": "#ffc87b",
+      "accent-hover": "#ffdba5",
+      "on-accent": "#302216",
+      "case-well": "#142136",
+      "banner-from": "#2b3a4e",
+      "banner-to": "#33304b"
+    },
+    "light": {
+      "backdrop-top": "#fff7ec",
+      "backdrop-bottom": "#f1f5fa",
+      "card": "#ffffff",
+      "rail": "#f6f7fb",
+      "text": "#24334c",
+      "secondary": "#536178",
+      "tertiary": "#5c687b",
+      "accent": "#9c4a0b",
+      "accent-hover": "#873d04",
+      "on-accent": "#ffffff",
+      "case-well": "#edf1f8",
+      "banner-from": "#fff0d9",
+      "banner-to": "#eeeaff"
+    }
+  },
+  "Rusty": {
+    "dark": {
+      "backdrop-top": "#252d43",
+      "backdrop-bottom": "#1c2438",
+      "card": "#2a344b",
+      "rail": "#20283d",
+      "text": "#eff6ff",
+      "secondary": "#c9d6e5",
+      "tertiary": "#a8b8ce",
+      "accent": "#89e3ef",
+      "accent-hover": "#b2eef5",
+      "on-accent": "#14313a",
+      "case-well": "#1b2539",
+      "banner-from": "#2a4255",
+      "banner-to": "#3b3654"
+    },
+    "light": {
+      "backdrop-top": "#f5f8fc",
+      "backdrop-bottom": "#eff2f8",
+      "card": "#ffffff",
+      "rail": "#edf2f8",
+      "text": "#29384e",
+      "secondary": "#53647b",
+      "tertiary": "#5e6f84",
+      "accent": "#166f82",
+      "accent-hover": "#105c6d",
+      "on-accent": "#ffffff",
+      "case-well": "#e9eff6",
+      "banner-from": "#e3f3f5",
+      "banner-to": "#ece7f5"
+    }
+  },
+  "Iris": {
+    "dark": {
+      "backdrop-top": "#2c2340",
+      "backdrop-bottom": "#1b192d",
+      "card": "#302841",
+      "rail": "#221d34",
+      "text": "#f4efff",
+      "secondary": "#d3c7e4",
+      "tertiary": "#baacca",
+      "accent": "#d7baff",
+      "accent-hover": "#e5d0ff",
+      "on-accent": "#2e1d41",
+      "case-well": "#211a32",
+      "banner-from": "#3b2b55",
+      "banner-to": "#3c314e"
+    },
+    "light": {
+      "backdrop-top": "#faf5ff",
+      "backdrop-bottom": "#f2f1f8",
+      "card": "#ffffff",
+      "rail": "#f4effa",
+      "text": "#342d46",
+      "secondary": "#655a75",
+      "tertiary": "#6d617e",
+      "accent": "#7549aa",
+      "accent-hover": "#623c91",
+      "on-accent": "#ffffff",
+      "case-well": "#eee8f5",
+      "banner-from": "#f0e2ff",
+      "banner-to": "#fbeaf0"
+    }
+  },
+  "Grove": {
+    "dark": {
+      "backdrop-top": "#1d302d",
+      "backdrop-bottom": "#132522",
+      "card": "#243b35",
+      "rail": "#182e29",
+      "text": "#eefaf4",
+      "secondary": "#c2dace",
+      "tertiary": "#a3beb2",
+      "accent": "#a4e4bc",
+      "accent-hover": "#c0f1d2",
+      "on-accent": "#133125",
+      "case-well": "#19302a",
+      "banner-from": "#29493d",
+      "banner-to": "#313d3b"
+    },
+    "light": {
+      "backdrop-top": "#f4f9ef",
+      "backdrop-bottom": "#edf4f2",
+      "card": "#ffffff",
+      "rail": "#edf4ed",
+      "text": "#253c32",
+      "secondary": "#506a5c",
+      "tertiary": "#5b7467",
+      "accent": "#1c684b",
+      "accent-hover": "#14563d",
+      "on-accent": "#ffffff",
+      "case-well": "#e8f1e9",
+      "banner-from": "#e0f0d7",
+      "banner-to": "#e8f3ee"
+    }
+  }
+}

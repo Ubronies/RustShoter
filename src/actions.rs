@@ -179,6 +179,8 @@ pub fn pin(img: RgbaImage, at: (i32, i32)) {
     crate::overlay::place_next(at.0, at.1, w, h);
     let Ok(p) = Pin::new() else { return };
     p.global::<crate::Theme>().set_dark(crate::settings_ui::ui_dark());
+    p.global::<crate::Theme>().set_palette(crate::settings_ui::ui_palette());
+    p.global::<crate::Theme>().set_motion(crate::settings_ui::ui_motion());
     p.set_img(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), w, h)));
     let scale = std::rc::Rc::new(std::cell::Cell::new(1.0f32));
     let weak = p.as_weak();

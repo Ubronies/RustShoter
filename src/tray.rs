@@ -11,8 +11,10 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TrayCmd { Click, Screenshot, Video, History, ToggleSilent, Settings, About, CheckUpdates, Install, Quit }
+#[path = "tray_actions.rs"] mod commands;
+pub use commands::TrayCmd;
+use commands::MENU;
+#[path = "tray_menu.rs"] mod themed_menu;
 
 const CLASS: &str = "RustShoter.tray";
 const WM_TRAY: u32 = WM_APP + 1;
@@ -208,20 +210,6 @@ fn send(cmd: TrayCmd) {
     slint::Timer::single_shot(Duration::ZERO, move || HANDLER.with(|h| if let Some(f) = h.borrow().as_ref() { f(cmd) }));
 }
 
-const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
-    (1, "Сделать скриншот\tPrtScr", Some(TrayCmd::Screenshot)),
-    (2, "Записать видео\tCtrl+Shift+PrtScr", Some(TrayCmd::Video)),
-    (0, "", None),
-    (3, "История", Some(TrayCmd::History)),
-    (4, "Тихий режим", Some(TrayCmd::ToggleSilent)),
-    (5, "Настройки", Some(TrayCmd::Settings)),
-    (6, "О программе", Some(TrayCmd::About)),
-    (7, "Проверить обновления", Some(TrayCmd::CheckUpdates)),
-    (0, "", None),
-    (9, "Установить в систему", Some(TrayCmd::Install)),
-    (8, "Выход", Some(TrayCmd::Quit)),
-];
-
 /// Меню в цвет панели задач, как у значков Windows. Документированного способа нет: uxtheme.dll
 /// по номерам — 135 SetPreferredAppMode (2 — тёмные, 3 — светлые), 136 FlushMenuThemes. Нет функций — меню светлое.
 fn theme_menus() {
@@ -243,7 +231,20 @@ fn theme_menus() {
 }
 
 unsafe fn menu(h: HWND) {
-    theme_menus();
+    let high_contrast = themed_menu::system_menu_required();
+    if !high_contrast {
+        let mut anchor = POINT { x: 0, y: 0 };
+        // SAFETY: local output pointer; no settings or input changes.
+        unsafe { GetCursorPos(&mut anchor); }
+        let state = themed_menu::State { palette: crate::settings_ui::ui_palette(), dark: crate::settings_ui::ui_dark(),
+            silent: SILENT.with(Cell::get), recording: RECORDING.with(Cell::get), can_install: CAN_INSTALL.with(Cell::get) };
+        // SAFETY: owner belongs to this UI thread; existing commands are dispatched after dismissal.
+        if let Ok(command) = unsafe { themed_menu::show(windows::Win32::Foundation::HWND(h), windows::Win32::Foundation::POINT { x: anchor.x, y: anchor.y }, state, env!("CARGO_PKG_VERSION")) } {
+            if let Some(command) = command { send(command); }
+            return;
+        }
+        theme_menus();
+    }
     unsafe {
         let m = CreatePopupMenu();
         for &(id, text, cmd) in MENU {
@@ -265,6 +266,10 @@ unsafe fn menu(h: HWND) {
 }
 
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(msg, WM_MEASUREITEM | WM_DRAWITEM) {
+        // SAFETY: these messages provide the matching Win32 owner-draw structures.
+        if let Some(result) = unsafe { themed_menu::handle(msg, windows::Win32::Foundation::LPARAM(l)) } { return result.0; }
+    }
     match msg {
         WM_SHOW => send(TrayCmd::Settings),
         WM_EXIT => send(TrayCmd::Quit),

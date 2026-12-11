@@ -1,6 +1,8 @@
 // История: последние снимки сеткой. Клик — снова в буфер, двойной клик — открыть в редакторе.
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { StudioIcons } from "studio-icons.slint";
+import { Press, FocusRing } from "controls.slint";
 import { Caption, Heading, Button } from "controls.slint";
 
 export component HistoryWindow inherits Window {
@@ -15,13 +17,13 @@ export component HistoryWindow inherits Window {
     callback copy(int);
     callback edit(int);
     callback open-folder();
-    property <int> cols: 4;
-    property <length> cell-w: 176px;
-    property <length> cell-h: 124px;
-    property <length> gap: 10px;
-    preferred-width: cols * cell-w + (cols - 1) * gap + 48px;
+    property <int> cols: max(2, min(5, floor((root.width - 36px) / 190px)));
+    property <length> cell-w: min(220px, (root.width - 48px - (cols - 1) * gap) / cols);
+    property <length> cell-h: 164px;
+    property <length> gap: 12px;
+    preferred-width: 860px;
     preferred-height: 560px;
-    min-width: self.preferred-width;
+    min-width: 520px;
     min-height: 320px;
 
     VerticalLayout {
@@ -29,16 +31,24 @@ export component HistoryWindow inherits Window {
         spacing: 12px;
         HorizontalLayout {
             spacing: 12px;
+            Rectangle { width: 44px; height: 44px; border-radius: 13px; background: Theme.card;
+                Image { source: StudioIcons.history; x: 10px; y: 10px; width: 24px; height: 24px; }
+            }
             VerticalLayout {
                 spacing: 2px;
-                Heading { text: "История"; font-size: Theme.display; }
+                Heading { text: "История кадров"; font-size: 25px; }
                 Caption { text: root.status != "" ? root.status : "Клик — в буфер обмена, двойной клик — открыть в редакторе"; horizontal-alignment: left; }
             }
             Rectangle {}
             Button { text: "Папка"; glyph: "\u{E838}"; clicked => { root.open-folder(); } }
         }
         if shots.length == 0: Rectangle {
-            Caption { text: root.loading ? "Загружаю…" : "Пока пусто: здесь появятся последние 20 скриншотов."; }
+            border-radius: 16px; background: Theme.card; border-width: 1px; border-color: Theme.card-stroke;
+            VerticalLayout { alignment: center; padding: 28px; spacing: 14px;
+                Image { source: StudioIcons.brand; width: 68px; height: 68px; x: (parent.width - self.width) / 2; }
+                Heading { text: root.loading ? "Собираем ваши кадры…" : "Здесь будут ваши снимки"; font-size: 20px; horizontal-alignment: center; }
+                Caption { text: "Нажмите PrtScr — последние 20 кадров останутся под рукой."; horizontal-alignment: center; }
+            }
         }
         if shots.length > 0: ScrollView {
             content-height: ceil(shots.length / cols) * (cell-h + gap);
@@ -54,10 +64,20 @@ export component HistoryWindow inherits Window {
                 Image {
                     x: 6px; y: 6px;
                     width: parent.width - 12px;
-                    height: parent.height - 12px;
+                    height: parent.height - 46px;
                     source: s;
                     image-fit: contain;
                 }
+                HorizontalLayout { x: 10px; y: root.cell-h - 30px; width: parent.width - 20px; height: 20px; spacing: 6px;
+                    VerticalLayout { alignment: center; Image { source: StudioIcons.image; width: 16px; height: 16px; } }
+                    Text { text: "Кадр " + (i + 1); color: Theme.secondary; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; Image { source: StudioIcons.chevron-right; width: 14px; height: 14px; } }
+                }
+                accessible-role: button; accessible-label: "Кадр " + (i + 1);
+                accessible-action-default => { root.copy(i); }
+                key := Press { activate => { root.copy(i); } }
+                FocusRing { show: key.has-focus; border-radius: Theme.radius; }
+                animate border-color, background { duration: Theme.quick; }
                 ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.copy(i); }

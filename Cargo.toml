@@ -1,6 +1,6 @@
 [package]
 name = "rustshoter"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 description = "Скриншотер и запись экрана для Windows"
 license = "MIT"
@@ -16,7 +16,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "accessibility", "backend-winit", "renderer-software", "renderer-femtovg", "unstable-winit-030"] }
 tiny-skia = "0.12.0"
-windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Media_Ocr", "Graphics_Imaging", "Security_Cryptography", "Storage_Streams", "Globalization", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Foundation", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Variant", "Win32_Media_MediaFoundation"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Media_Ocr", "Graphics_Imaging", "Security_Cryptography", "Storage_Streams", "Globalization", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Foundation", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Variant", "Win32_Media_MediaFoundation"] }
 windows-capture = "2.0.1"
 
 [dependencies.windows-sys]

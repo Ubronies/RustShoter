@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// Размер панели в логических px — как в `record.slint`.
-const PANEL: (f32, f32) = (300.0, 48.0);
+const PANEL: (f32, f32) = (336.0, 56.0);
 /// Говорит в заглушённый микрофон дольше этого (тиков по 500 мс) — предупредить.
 const LOUD_TICKS: u32 = 2;
 
@@ -123,6 +123,8 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     overlay::place_next(x, y, size.0 as u32, size.1 as u32);
     let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShoter", "Панель записи не открылась") };
     panel.global::<Theme>().set_dark(crate::settings_ui::ui_dark());
+    panel.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
+    panel.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
     panel.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
     panel.set_has_mic(s.mic.is_some());
     panel.on_begin(start_recording);

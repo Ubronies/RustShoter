@@ -3,6 +3,8 @@
 // Все координаты — в пикселях кадра (физических); в логические переводим через 1phx.
 import { Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { StudioIcons } from "studio-icons.slint";
+import { Press, FocusRing } from "controls.slint";
 
 export struct PxRect { x: int, y: int, w: int, h: int }
 
@@ -33,7 +35,7 @@ component Handle inherits Rectangle {
     callback release();
     background: hx == 3 ? transparent : white;
     border-width: hx == 3 ? 0 : 1px;
-    border-color: #1e6fe8;
+    border-color: Theme.accent;
     TouchArea {
         x: hx == 3 ? 0 : -5px;
         y: hx == 3 ? 0 : -5px;
@@ -55,15 +57,21 @@ component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> tip;
     in property <bool> checked;
+    in property <bool> primary;
     // подсказка снизу (верхняя панель) или слева (боковая)
     in property <bool> tip-left;
     in property <bool> tip-right;
     callback clicked();
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     border-radius: Theme.radius-control;
-    background: checked ? Theme.selected : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
-    Image { width: 20px; height: 20px; source: icon; colorize: checked ? Theme.accent : Theme.text; }
+    background: primary || checked ? (t.has-hover ? Theme.accent-hover : Theme.accent) : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button; accessible-label: tip; accessible-checked: checked;
+    accessible-action-default => { root.clicked(); }
+    Image { width: 20px; height: 20px; source: icon; colorize: root.primary || checked ? Theme.on-accent : transparent; }
+    key := Press { activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
     t := TouchArea { clicked => { root.clicked(); } }
     if t.has-hover && tip != "": Rectangle {
         x: tip-left ? -self.width - 6px : tip-right ? parent.width + 6px : (parent.width - self.width) / 2;
@@ -91,6 +99,7 @@ component Panel inherits Rectangle {
 
 export component Overlay inherits Window {
     title: "RustShoter";
+    icon: @image-url("assets/logo.png");
     no-frame: true;
     always-on-top: true;
     background: black;
@@ -396,16 +405,16 @@ export component Overlay inherits Window {
             spacing: 2px;
             // id — номер инструмента (0–8 — рисование, как TOOLS в editor_ui.rs; 9 — «Рука», первая в ряду)
             for t in [
-                { id: 9, icon: @image-url("icons/hand.svg"), tip: "Рука — двигать рамку" },
-                { id: 0, icon: @image-url("icons/arrow.svg"), tip: "Стрелка" },
-                { id: 1, icon: @image-url("icons/line.svg"), tip: "Линия" },
-                { id: 2, icon: @image-url("icons/pen.svg"), tip: "Карандаш" },
-                { id: 3, icon: @image-url("icons/marker.svg"), tip: "Маркер" },
-                { id: 4, icon: @image-url("icons/rect.svg"), tip: "Прямоугольник" },
-                { id: 5, icon: @image-url("icons/ellipse.svg"), tip: "Овал" },
-                { id: 6, icon: @image-url("icons/text.svg"), tip: "Текст" },
-                { id: 7, icon: @image-url("icons/number.svg"), tip: "Номер" },
-                { id: 8, icon: @image-url("icons/blur.svg"), tip: "Размытие" },
+                { id: 9, icon: StudioIcons.hand, tip: "Рука — двигать рамку" },
+                { id: 0, icon: StudioIcons.arrow, tip: "Стрелка" },
+                { id: 1, icon: StudioIcons.line, tip: "Линия" },
+                { id: 2, icon: StudioIcons.pen, tip: "Карандаш" },
+                { id: 3, icon: StudioIcons.marker, tip: "Маркер" },
+                { id: 4, icon: StudioIcons.rect, tip: "Прямоугольник" },
+                { id: 5, icon: StudioIcons.ellipse, tip: "Овал" },
+                { id: 6, icon: StudioIcons.text, tip: "Текст" },
+                { id: 7, icon: StudioIcons.number, tip: "Номер" },
+                { id: 8, icon: StudioIcons.blur, tip: "Размытие" },
             ]: IconButton {
                 icon: t.icon; tip: t.tip; checked: root.tool == t.id;
                 clicked => { root.commit-text(); root.tool = t.id; }
@@ -429,7 +438,7 @@ export component Overlay inherits Window {
                 cta := TouchArea { clicked => { root.colors-open = !root.colors-open; } }
             }
             Rectangle { width: 1px; background: Theme.separator; }
-            IconButton { icon: @image-url("icons/undo.svg"); tip: "Отменить (Ctrl+Z)"; clicked => { root.undo(); } }
+            IconButton { icon: StudioIcons.undo; tip: "Отменить (Ctrl+Z)"; clicked => { root.undo(); } }
         }
     }
 
@@ -463,7 +472,7 @@ export component Overlay inherits Window {
             }
             Rectangle { width: 1px; background: Theme.separator; }
             IconButton {
-                icon: @image-url("icons/dropper.svg"); tip: "Цвет с экрана";
+                icon: StudioIcons.dropper; tip: "Цвет с экрана";
                 clicked => { root.colors-open = false; root.picking = true; }
             }
         }
@@ -480,15 +489,15 @@ export component Overlay inherits Window {
             padding: 4px;
             spacing: 2px;
             for a in [
-                { id: "deliver", icon: @image-url("icons/check.svg"), tip: "Готово (Enter)" },
-                { id: "copy", icon: @image-url("icons/copy.svg"), tip: "Копировать (Ctrl+C)" },
-                { id: "save-as", icon: @image-url("icons/save.svg"), tip: "Сохранить как (Ctrl+S)" },
-                { id: "ocr", icon: @image-url("icons/ocr.svg"), tip: "Распознать текст" },
-                { id: "pin", icon: @image-url("icons/pin.svg"), tip: "Закрепить поверх окон" },
-                { id: "print", icon: @image-url("icons/print.svg"), tip: "Печать" },
-                { id: "close", icon: @image-url("icons/close.svg"), tip: "Закрыть (Esc)" },
+                { id: "deliver", icon: StudioIcons.check, tip: "Готово (Enter)" },
+                { id: "copy", icon: StudioIcons.copy, tip: "Копировать (Ctrl+C)" },
+                { id: "save-as", icon: StudioIcons.save, tip: "Сохранить как (Ctrl+S)" },
+                { id: "ocr", icon: StudioIcons.ocr, tip: "Распознать текст" },
+                { id: "pin", icon: StudioIcons.pin, tip: "Закрепить поверх окон" },
+                { id: "print", icon: StudioIcons.print, tip: "Печать" },
+                { id: "close", icon: StudioIcons.close, tip: "Закрыть (Esc)" },
             ]: IconButton {
-                icon: a.icon; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
+                icon: a.icon; primary: a.id == "deliver"; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
                 clicked => { root.commit-text(); root.act(a.id); }
             }
         }

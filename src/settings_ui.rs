@@ -12,6 +12,16 @@ pub fn ui_dark() -> bool {
     match flow::settings().theme { AppTheme::Light => false, AppTheme::Dark => true, AppTheme::System => system_dark() }
 }
 
+pub fn ui_palette() -> i32 { flow::settings().palette.index() }
+
+/// Windows animation preference. No registry writes or persistent setting changes.
+pub fn ui_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut enabled = 0i32;
+    // SAFETY: this query writes one BOOL into the local output value.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut enabled as *mut i32).cast(), 0) != 0 && enabled != 0 }
+}
+
 /// Тёмная тема приложений в Windows (Параметры → Персонализация → Цвета).
 fn system_dark() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -131,6 +141,7 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_admin_start(s.admin_start);
     cfg.set_check_updates(s.check_updates);
     cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
+    cfg.set_palette(s.palette.index());
     cfg.set_theme(s.theme as i32);
     cfg.set_hotkeys(strings(hotkey_list(&s.hotkeys)));
     cfg.set_mouse_shot(s.mouse_both_screenshot);
@@ -160,6 +171,7 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.autostart = cfg.get_autostart();
     s.check_updates = cfg.get_check_updates();
     s.tray_click = [TrayClick::ShowPanel, TrayClick::Region, TrayClick::Video][cfg.get_tray_click().clamp(0, 2) as usize];
+    s.palette = rustshoter::settings::Palette::from_index(cfg.get_palette());
     s.theme = [AppTheme::System, AppTheme::Light, AppTheme::Dark][cfg.get_theme().clamp(0, 2) as usize];
     s.mouse_both_screenshot = cfg.get_mouse_shot();
     s.mouse_both_video = cfg.get_mouse_video();
@@ -235,10 +247,12 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
             if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShoter", &format!("Автозапуск: {e}")); }
         }
         if now.silent != before.silent { tray::set_silent(now.silent); }
-        if now.theme != before.theme {
+        if now.theme != before.theme || now.palette != before.palette {
             // окно настроек — сразу; остальные окна берут тему при следующем показе
             let dark = ui_dark();
             w.global::<Theme>().set_dark(dark);
+            w.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
+            w.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
             w.set_mica(window_chrome(w.window(), dark));
         }
         if (now.mouse_both_screenshot, now.mouse_both_video) != (before.mouse_both_screenshot, before.mouse_both_video) { apply_hotkeys(&cfg); }
@@ -349,6 +363,8 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         let Some(w) = ww.upgrade() else { return };
         let dark = ui_dark();
         w.global::<Theme>().set_dark(dark);
+        w.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
+        w.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
         w.global::<Theme>().set_win10(winsys::is_win10());
         let cfg = w.global::<Cfg>();
         fill(&cfg, &flow::settings());
@@ -439,7 +455,7 @@ pub fn show_pick_panel() {
     // SAFETY: выходная структура
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
     let m = rustshoter::capture::monitor_under_cursor();
-    let (w, h) = (((3.0 * 96.0 + 2.0 * 6.0 + 16.0) * m.scale) as i32, ((72.0 + 16.0) * m.scale) as i32);
+    let (w, h) = ((352.0 * m.scale) as i32, (140.0 * m.scale) as i32);
     let (x, y) = panel_pos((pt.x, pt.y), (w, h), m.rect);
     let p = PICK.with(|p| p.borrow().as_ref().map(|p| p.clone_strong())).or_else(|| {
         overlay::place_next(x, y, w as u32, h as u32);
@@ -455,6 +471,8 @@ pub fn show_pick_panel() {
     });
     let Some(p) = p else { return };
     p.global::<Theme>().set_dark(ui_dark());
+    p.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
+    p.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
     p.global::<Theme>().set_win10(winsys::is_win10());
     // окно создаётся один раз — каждый показ у текущего курсора
     p.window().set_position(slint::PhysicalPosition::new(x, y));
@@ -529,6 +547,27 @@ mod tests {
         let before = crate::test_ui::render(900, 640);
         w.window().dispatch_event(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(500.0, 300.0), delta_x: 0.0, delta_y: -200.0 });
         assert!(crate::test_ui::render(900, 640) != before, "страница не прокрутилась");
+    }
+
+    /// Снимки страниц настроек для глаза: `cargo test --release --lib -- --ignored settings_shots`, PNG в %TEMP%\rustshoter-shots.
+    #[test]
+    #[ignore]
+    fn settings_shots() {
+        crate::test_ui::init();
+        let dir = std::env::temp_dir().join("rustshoter-shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = SettingsWindow::new().unwrap();
+        w.window().set_size(slint::PhysicalSize::new(980, 700));
+        w.show().unwrap();
+        for dark in [true, false] {
+            w.global::<Theme>().set_dark(dark);
+            for page in 0..5 {
+                w.set_page(page);
+                let px: Vec<u8> = crate::test_ui::render(980, 700).concat();
+                let name = format!("p{page}-{}.png", if dark { "dark" } else { "light" });
+                image::RgbaImage::from_raw(980, 700, px).unwrap().save(dir.join(name)).unwrap();
+            }
+        }
     }
 
     #[test]

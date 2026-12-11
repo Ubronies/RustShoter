@@ -3,6 +3,23 @@
 // thin progress bars.
 
 import { Theme } from "theme.slint";
+import { StudioIcons } from "studio-icons.slint";
+
+// Used by hand-drawn controls so their keyboard action matches a pointer click.
+export component Press inherits FocusScope {
+    callback activate();
+    focus-on-click: false;
+    key-pressed(ev) => {
+        if ev.text == Key.Return || ev.text == Key.Space { root.activate(); return accept; }
+        reject
+    }
+}
+export component FocusRing inherits Rectangle {
+    in property <bool> show;
+    border-radius: Theme.radius-control;
+    border-width: show ? 2px : 0px;
+    border-color: Theme.accent;
+}
 
 export component Label inherits Text {
     color: Theme.text;
@@ -292,6 +309,14 @@ export component Toggle inherits Rectangle {
             }
         }
     }
+    accessible-role: checkbox;
+    accessible-checked: on;
+    accessible-enabled: enabled;
+    key := Press { enabled: root.enabled; activate => {
+        if root.controlled { root.toggled(!root.on); }
+        else { root.on = !root.on; root.toggled(root.on); }
+    } }
+    FocusRing { show: key.has-focus; border-radius: root.border-radius; }
 }
 
 // A thin progress bar, 0..1.
@@ -399,7 +424,7 @@ export component Button inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> glyph; // optional Segoe Fluent icon before the text
     callback clicked;
-    height: 32px;
+    height: 36px;
     min-width: row.preferred-width + 28px;
     accessible-role: button;
     accessible-label: text;
@@ -410,16 +435,15 @@ export component Button inherits Rectangle {
     border-width: primary ? 0 : 1px;
     border-color: Theme.control-stroke;
     opacity: enabled ? 1 : 0.45;
+    animate background, border-color, opacity { duration: Theme.quick; }
     row := HorizontalLayout {
         alignment: center;
         spacing: 8px;
-        if root.glyph != "": Text {
-            text: root.glyph;
-            color: root.primary ? Theme.on-accent : Theme.text;
-            font-family: Theme.icons;
-            font-size: 14px;
-            vertical-alignment: center;
-        }
+        if root.glyph != "": VerticalLayout { alignment: center; Image {
+            source: StudioIcons.glyph(root.glyph);
+            width: 18px; height: 18px;
+            colorize: root.primary ? Theme.on-accent : transparent;
+        } }
         Text {
             text: root.text;
             color: root.primary ? Theme.on-accent : Theme.text;
@@ -434,6 +458,8 @@ export component Button inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
+    key := Press { enabled: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
 }
 
 // A square ghost button with one Fluent glyph; `label` is what screen readers say.
@@ -464,6 +490,8 @@ export component IconButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
+    key := Press { enabled: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
 }
 
 // Fluent check box; `partial` draws the dash of a half-checked group.
@@ -720,7 +748,7 @@ export component ComboBox inherits Rectangle {
             border-radius: Theme.radius;
             border-width: 1px;
             border-color: Theme.control-stroke;
-            drop-shadow-blur: 12px;
+            drop-shadow-blur: 4px;
             drop-shadow-offset-y: 4px;
             drop-shadow-color: Theme.card-shadow;
         }
@@ -838,3 +866,4 @@ export component Field inherits Rectangle {
     }
     TouchArea { mouse-cursor: MouseCursor.text; clicked => { ti.focus(); } }
 }
+

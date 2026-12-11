@@ -10,6 +10,37 @@ pub enum TrayClick { #[default] ShowPanel, Region, Video }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AppTheme { #[default] System, Light, Dark }
 
+/// Colour identity is independent from the light/dark appearance mode.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Palette { Focus, #[default] Rusty, Iris, Grove }
+impl Palette {
+    pub fn index(self) -> i32 { match self { Self::Focus=>0,Self::Rusty=>1,Self::Iris=>2,Self::Grove=>3 } }
+    pub fn from_index(index:i32) -> Self { match index {0=>Self::Focus,2=>Self::Iris,3=>Self::Grove,_=>Self::Rusty} }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    #[test]
+    fn old_settings_keep_their_values_and_get_a_palette() {
+        let value: Settings=serde_json::from_str(r#"{"silent":true,"theme":"Dark","thickness":7}"#).unwrap();
+        assert!(value.silent);
+        assert_eq!(value.theme,AppTheme::Dark);
+        assert_eq!(value.thickness,7);
+        assert_eq!(value.palette,Palette::Rusty);
+    }
+    #[test]
+    fn palette_serialization_and_indices_remain_consistent() {
+        for i in 0..4 {
+            let p=Palette::from_index(i);
+            assert_eq!(p.index(),i);
+            assert_eq!(serde_json::from_str::<Palette>(&serde_json::to_string(&p).unwrap()).unwrap(),p);
+        }
+        assert_eq!(Palette::from_index(-1),Palette::Rusty);
+        assert_eq!(Palette::from_index(99),Palette::Rusty);
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ImageFormat { #[default] Png, Jpeg, Webp }
 
@@ -74,6 +105,7 @@ pub struct Settings {
     pub check_updates: bool,
     pub tray_click: TrayClick,
     pub theme: AppTheme,
+    pub palette: Palette,
     pub hotkeys: Hotkeys,
     pub mouse_both_screenshot: bool,
     pub mouse_both_video: bool,
@@ -115,6 +147,7 @@ impl Default for Settings {
             check_updates: true,
             tray_click: TrayClick::ShowPanel,
             theme: AppTheme::System,
+            palette: Palette::Rusty,
             hotkeys: Hotkeys::default(),
             mouse_both_screenshot: false,
             mouse_both_video: false,

@@ -1,32 +1,35 @@
 // Окна записи видео: панель управления (в запись не попадает).
 import { Theme } from "theme.slint";
+import { StudioIcons } from "studio-icons.slint";
+import { Press, FocusRing } from "controls.slint";
 
-component GlyphButton inherits Rectangle {
-    in property <string> glyph;
+component RecButton inherits Rectangle {
+    in property <image> icon;
     in property <string> tip;
     in property <bool> checked;
-    in property <color> tint: Theme.text;
     callback clicked();
     width: 36px;
     height: 36px;
     border-radius: Theme.radius-control;
-    background: checked ? Theme.selected : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
-    Text {
-        text: glyph; font-family: Theme.icons; font-size: 16px;
-        color: checked ? Theme.accent : tint;
-        horizontal-alignment: center; vertical-alignment: center;
-    }
+    background: checked ? Theme.accent.with-alpha(0.15) : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    Image { source: root.icon; width: 21px; height: 21px; x: 7.5px; y: 7.5px; }
+    animate background { duration: Theme.quick; }
+    accessible-role: button; accessible-label: tip; accessible-checked: checked;
+    accessible-action-default => { root.clicked(); }
+    key := Press { activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 export component RecordPanel inherits Window {
     title: "RustShoter — запись";
+    icon: @image-url("assets/logo.png");
     no-frame: true;
     always-on-top: true;
     background: Theme.card;
     // размер — как PANEL в record_ui.rs
-    width: 300px;
-    height: message != "" ? 84px : 48px;
+    width: 336px;
+    height: message != "" ? 96px : 56px;
     // false — область выбрана, ждём «Старт»
     in property <bool> started;
     in property <bool> paused;
@@ -46,44 +49,47 @@ export component RecordPanel inherits Window {
     callback drag(length, length);
 
     VerticalLayout {
-        padding: 6px;
+        padding: 10px;
         spacing: 4px;
         HorizontalLayout {
-            spacing: 2px;
+            spacing: 3px;
             alignment: start;
             // ручка перетаскивания и таймер
             Rectangle {
-                width: 84px;
+                width: 101px;
+                height: 36px;
+                border-radius: 9px;
+                background: Theme.subtle;
                 HorizontalLayout {
                     padding-left: 6px;
                     spacing: 6px;
                     Rectangle {
                         width: 10px; height: 10px; y: (parent.height - self.height) / 2; border-radius: 5px;
-                        background: !root.started ? Theme.secondary : root.paused ? #f59e0b : #e5483b;
+                        background: !root.started ? Theme.secondary : root.paused ? Theme.orange : Theme.red;
                     }
-                    Text { text: root.time; color: Theme.text; font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; }
+                    Text { text: root.time; color: Theme.text; font-family: Theme.font; font-size: Theme.body; font-weight: 600; vertical-alignment: center; }
                 }
                 dt := TouchArea {
                     mouse-cursor: move;
                     moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
                 }
             }
-            if !root.started: GlyphButton { glyph: "\u{E768}"; tint: #e5483b; tip: "Старт"; clicked => { root.begin(); } }
-            if !root.started: GlyphButton { glyph: "\u{E711}"; tip: "Отмена"; clicked => { root.cancel(); } }
+            if !root.started: RecButton { icon: StudioIcons.record; tip: "Старт"; clicked => { root.begin(); } }
+            if !root.started: RecButton { icon: StudioIcons.close; tip: "Отмена"; clicked => { root.cancel(); } }
             // «Стоп» — у таймера, «Отменить» — в самом конце, за карандашом и чертой: не промахнуться одним в другой
-            if root.started: GlyphButton { glyph: "\u{E71A}"; tint: #e5483b; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
-            if root.started: GlyphButton { glyph: root.paused ? "\u{E768}" : "\u{E769}"; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
-            if root.started && root.has-mic: GlyphButton { glyph: root.muted ? "\u{F781}" : "\u{E720}"; checked: root.muted; tip: "Микрофон"; clicked => { root.toggle-mute(); } }
-            if root.started: GlyphButton { glyph: "\u{EE56}"; checked: root.drawing; tip: "Рисовать (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
+            if root.started: RecButton { icon: StudioIcons.stop; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
+            if root.started: RecButton { icon: root.paused ? StudioIcons.play : StudioIcons.pause; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
+            if root.started && root.has-mic: RecButton { icon: root.muted ? StudioIcons.mic-off : StudioIcons.mic; checked: root.muted; tip: "Микрофон"; clicked => { root.toggle-mute(); } }
+            if root.started: RecButton { icon: StudioIcons.pen; checked: root.drawing; tip: "Рисовать (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
             if root.started: Rectangle {
                 width: 9px;
                 Rectangle { width: 1px; height: 20px; background: Theme.card-stroke; }
             }
-            if root.started: GlyphButton { glyph: "\u{E711}"; tip: "Отменить запись — ничего не сохранять"; clicked => { root.cancel(); } }
+            if root.started: RecButton { icon: StudioIcons.close; tip: "Отменить запись — ничего не сохранять"; clicked => { root.cancel(); } }
         }
         if root.message != "": Text {
             text: root.message; color: Theme.text; font-family: Theme.font; font-size: Theme.caption;
-            wrap: word-wrap; width: 288px;
+            wrap: word-wrap; width: 316px;
         }
     }
     // Windows 11 скругляет само окно (радиус 8 px) — рамка повторяет угол; на Windows 10 окно прямоугольное

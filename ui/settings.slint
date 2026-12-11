@@ -1,7 +1,8 @@
 // Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Label, Caption, Heading, Card, Toggle, Check, Button, ComboBox, Segmented, Slider, InfoBar, Field, Link } from "controls.slint";
+import { StudioIcons } from "studio-icons.slint";
+import { Label, Caption, Heading, Card, Toggle, Check, Button, ComboBox, Segmented, Slider, InfoBar, Field, Link, Press, FocusRing } from "controls.slint";
 
 // Значения настроек: Rust пишет их при открытии и читает целиком на каждое `changed`.
 export global Cfg {
@@ -16,6 +17,7 @@ export global Cfg {
     // 0 — панель выбора, 1 — скриншот области, 2 — запись видео
     in-out property <int> tray-click;
     in-out property <int> theme;
+    in-out property <int> palette: 1;
     // Область, Окно, Экран, Все экраны, Видео, Пауза, Рисование
     in-out property <[string]> hotkeys;
     in property <[string]> hotkey-errors;
@@ -88,21 +90,30 @@ export global Cfg {
 }
 
 component NavItem inherits Rectangle {
-    in property <string> glyph;
+    in property <image> icon;
     in property <string> text;
     in property <bool> selected;
     callback clicked();
-    height: 36px;
-    border-radius: Theme.radius-control;
-    background: selected ? Theme.selected : t.has-hover ? Theme.subtle : transparent;
+    height: 46px;
+    border-radius: 10px;
+    background: selected ? Theme.accent.with-alpha(0.13) : t.has-hover ? Theme.subtle : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: tab; accessible-label: text; accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
     Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; }
     HorizontalLayout {
         padding-left: 14px;
         spacing: 12px;
-        Text { text: glyph; font-family: Theme.icons; font-size: 16px; color: Theme.text; vertical-alignment: center; width: 18px; }
+        VerticalLayout { alignment: center; Rectangle {
+            width: 30px; height: 30px; border-radius: 9px;
+            background: root.selected ? Theme.accent.with-alpha(0.12) : Theme.subtle;
+            Image { source: root.icon; x: 5px; y: 5px; width: 20px; height: 20px; }
+        } }
         Label { text: root.text; }
     }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    key := Press { activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
 }
 
 // Строка карточки: заголовок, пояснение и элемент управления справа.
@@ -245,6 +256,13 @@ component GeneralPage inherits VerticalLayout {
                     selected: Cfg.theme;
                     chosen(i) => { Cfg.theme = i; Cfg.changed(); }
                 }
+            }
+            Sep {}
+            Row {
+                title: "Цветовая палитра";
+                hint: "Светлый и тёмный варианты есть у каждой палитры.";
+                ComboBox { width: 220px; options: ["Focus · янтарь", "Rusty · лёд", "Iris · сирень", "Grove · мята"];
+                    selected: Cfg.palette; chosen(i) => { Cfg.palette = i; Cfg.changed(); } }
             }
         }
     }
@@ -477,8 +495,10 @@ component NameDialog inherits Rectangle {
     background: #00000066;
     TouchArea {}
     Card {
-        width: 520px;
+        width: min(560px, parent.width - 32px);
         height: dl.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         dl := VerticalLayout {
             padding: 20px;
             spacing: 12px;
@@ -539,12 +559,12 @@ component AboutPage inherits VerticalLayout {
                     width: 56px;
                     height: 56px;
                     Image {
-                        source: @image-url("assets/logo.svg");
+                        source: StudioIcons.brand;
                         width: 56px;
                         height: 56px;
                         // каждый щелчок — покачивание: чётные влево, нечётные вправо; седьмой — полный оборот
                         transform-rotation: root.egg ? 360deg : Math.mod(root.clicks, 2) == 1 ? 12deg : root.clicks > 0 ? -12deg : 0deg;
-                        animate transform-rotation { duration: root.egg ? 600ms : 120ms; easing: ease-out; }
+                        animate transform-rotation { duration: !Theme.motion ? 0ms : root.egg ? 600ms : Theme.quick; easing: ease-out; }
                     }
                     TouchArea {
                         clicked => {
@@ -556,8 +576,17 @@ component AboutPage inherits VerticalLayout {
                 VerticalLayout {
                     alignment: center;
                     spacing: 2px;
-                    Heading { text: "RustShoter"; font-size: Theme.display; }
+                    VerticalLayout { alignment: center; spacing: 2px;
+                    Heading { text: "RustShoter"; font-size: 18px; }
+                    Text { text: "ЗАМЕЧАЙТЕ ДЕТАЛИ"; color: Theme.secondary; font-size: 9px; font-weight: 600; }
+                }
+                    Rectangle {
+                height: 68px; border-radius: 10px; background: Theme.card;
+                VerticalLayout { padding: 10px; spacing: 4px;
+                    Text { text: "Локально. Под рукой."; font-size: 12px; font-weight: 600; color: Theme.text; }
                     Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
+                }
+            }
                 }
             }
             if root.egg: Rectangle {
@@ -575,7 +604,7 @@ component AboutPage inherits VerticalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
                     spacing: 12px;
-                    Image { source: @image-url("assets/logo.svg"); width: 36px; height: 36px; y: (parent.height - self.height) / 2; colorize: white; }
+                    Image { source: StudioIcons.brand; width: 36px; height: 36px; y: (parent.height - self.height) / 2; colorize: white; }
                     VerticalLayout {
                         alignment: center;
                         Text { text: "Амя!"; font-size: 16px; font-weight: 700; color: white; }
@@ -625,9 +654,9 @@ component AboutPage inherits VerticalLayout {
 export component SettingsWindow inherits Window {
     title: "RustShoter — настройки";
     icon: @image-url("assets/logo.png");
-    preferred-width: 900px;
-    preferred-height: 640px;
-    min-width: 720px;
+    preferred-width: 980px;
+    preferred-height: 700px;
+    min-width: 760px;
     min-height: 480px;
     // Mica видна сквозь прозрачный фон; без неё — своя подложка
     in property <bool> mica;
@@ -637,26 +666,27 @@ export component SettingsWindow inherits Window {
     property <bool> naming;
     property <bool> naming-video;
 
+    Rectangle { width: 228px; background: Theme.rail; }
     HorizontalLayout {
         VerticalLayout {
-            width: 240px;
+            width: 228px;
             padding: 12px;
             spacing: 4px;
             HorizontalLayout {
                 padding: 8px;
                 padding-bottom: 16px;
                 spacing: 10px;
-                Image { source: @image-url("assets/logo.svg"); width: 28px; height: 28px; }
+                Image { source: StudioIcons.brand; width: 38px; height: 38px; }
                 Heading { text: "RustShoter"; font-size: Theme.display; }
             }
             for n[i] in [
-                { g: "\u{E713}", t: "Общие" },
-                { g: "\u{E765}", t: "Горячие клавиши" },
-                { g: "\u{E722}", t: "Скриншоты" },
-                { g: "\u{E714}", t: "Видео" },
-                { g: "\u{E946}", t: "О программе" },
+                { g: StudioIcons.settings, t: "Общие" },
+                { g: StudioIcons.keyboard, t: "Горячие клавиши" },
+                { g: StudioIcons.image, t: "Скриншоты" },
+                { g: StudioIcons.video, t: "Видео" },
+                { g: StudioIcons.info, t: "О программе" },
             ]: NavItem {
-                glyph: n.g; text: n.t; selected: root.page == i;
+                icon: n.g; text: n.t; selected: root.page == i;
                 clicked => { if i == 3 { Cfg.refresh-devices(); } root.page = i; }
             }
             Rectangle {}
@@ -668,9 +698,21 @@ export component SettingsWindow inherits Window {
                 padding-left: 12px;
                 spacing: 16px;
                 alignment: start;
-                Text {
-                    text: root.page == 0 ? "Общие" : root.page == 1 ? "Горячие клавиши" : root.page == 2 ? "Скриншоты" : root.page == 3 ? "Видео" : "О программе";
-                    color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600;
+                Rectangle {
+                    height: 94px; border-radius: 14px;
+                    background: @linear-gradient(115deg, Theme.banner-from 0%, Theme.banner-to 100%);
+                    HorizontalLayout { padding: 18px; spacing: 14px;
+                        VerticalLayout { alignment: center; Rectangle { width: 44px; height: 44px; border-radius: 13px; background: Theme.card;
+                            Image { x: 10px; y: 10px; width: 24px; height: 24px;
+                                source: root.page == 0 ? StudioIcons.settings : root.page == 1 ? StudioIcons.keyboard : root.page == 2 ? StudioIcons.region : root.page == 3 ? StudioIcons.video : StudioIcons.sparkles; }
+                        } }
+                        VerticalLayout { alignment: center; spacing: 4px; horizontal-stretch: 1;
+                            Text { text: root.page == 0 ? "Под ваш ритм" : root.page == 1 ? "Горячие клавиши" : root.page == 2 ? "Скриншоты" : root.page == 3 ? "Запись экрана" : "RustShoter";
+                                color: Theme.text; font-family: Theme.display-font; font-size: 25px; font-weight: 600; overflow: elide; }
+                            Text { text: root.page == 0 ? "Поведение, запуск и оформление" : root.page == 1 ? "Меньше движений — быстрее к результату" : root.page == 2 ? "Курсор, формат и сохранение снимков" : root.page == 3 ? "Качество, звук и оформление видео" : "Небольшой инструмент для важных деталей";
+                                color: Theme.secondary; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
                 }
                 if root.page == 0: GeneralPage {}
                 if root.page == 1: HotkeysPage {}
@@ -682,11 +724,11 @@ export component SettingsWindow inherits Window {
     }
     // обновление: выезжает сверху над содержимым и уезжает обратно
     Rectangle {
-        x: 252px;
-        width: root.width - 252px - 24px;
+        x: 240px;
+        width: root.width - 240px - 24px;
         height: bl.preferred-height;
         y: Cfg.banner != "" ? 12px : -self.height - 24px;
-        animate y { duration: 280ms; easing: ease-out; }
+        animate y { duration: Theme.normal; easing: ease-out; }
         background: Theme.card;
         border-radius: Theme.radius;
         border-width: 1px;
@@ -725,30 +767,40 @@ export component SettingsWindow inherits Window {
 
 // Маленькая панель у трея: что снять.
 export component PickPanel inherits Window {
-    title: "RustShoter";
-    no-frame: true;
-    always-on-top: true;
+    title: "RustShoter — быстрый захват";
+    icon: @image-url("assets/logo.png");
+    no-frame: true; always-on-top: true;
+    width: 352px; height: 140px;
     background: Theme.card;
     callback pick(int);
-    HorizontalLayout {
-        padding: 8px;
-        spacing: 6px;
-        for b[i] in [
-            { g: "\u{E722}", t: "Скриншот" },
-            { g: "\u{E714}", t: "Видео" },
-            { g: "\u{E7F4}", t: "Все экраны" },
-        ]: Rectangle {
-            width: 96px;
-            height: 72px;
-            border-radius: Theme.radius-control;
-            background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.subtle : transparent;
-            VerticalLayout {
-                alignment: center;
-                spacing: 6px;
-                Text { text: b.g; font-family: Theme.icons; font-size: 22px; color: Theme.accent; horizontal-alignment: center; }
-                Text { text: b.t; font-family: Theme.font; font-size: Theme.caption; color: Theme.text; horizontal-alignment: center; }
+    VerticalLayout {
+        padding: 12px; spacing: 8px;
+        HorizontalLayout { height: 24px; spacing: 8px;
+            Image { source: StudioIcons.brand; width: 24px; height: 24px; }
+            Text { text: "Что запечатлим?"; color: Theme.text; font-family: Theme.font; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "RustShoter"; color: Theme.tertiary; font-size: 10px; vertical-alignment: center; }
+        }
+        HorizontalLayout { spacing: 8px;
+            for b[i] in [
+                { icon: StudioIcons.region, title: "Область", key: "PrtScr" },
+                { icon: StudioIcons.video, title: "Видео", key: "Ctrl+Shift+PrtScr" },
+                { icon: StudioIcons.screens, title: "Все экраны", key: "Ctrl+PrtScr" },
+            ]: Rectangle {
+                width: 104px; height: 84px; border-radius: 11px;
+                background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.accent.with-alpha(0.12) : Theme.rail;
+                border-width: 1px; border-color: ta.has-hover ? Theme.accent.with-alpha(0.55) : Theme.card-stroke;
+                animate background, border-color { duration: Theme.quick; }
+                accessible-role: button; accessible-label: b.title;
+                accessible-action-default => { root.pick(i); }
+                VerticalLayout { alignment: center; spacing: 4px;
+                    Image { source: b.icon; width: 25px; height: 25px; x: (parent.width - self.width) / 2; }
+                    Text { text: b.title; color: Theme.text; font-size: 12px; font-weight: 600; horizontal-alignment: center; }
+                    Text { text: b.key; color: Theme.secondary; font-size: 9px; horizontal-alignment: center; }
+                }
+                ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); } }
+                k := Press { activate => { root.pick(i); } }
+                FocusRing { show: k.has-focus; border-radius: 11px; }
             }
-            ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); } }
         }
     }
     Rectangle { border-width: 1px; border-color: Theme.card-stroke; }
