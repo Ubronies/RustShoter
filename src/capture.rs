@@ -211,6 +211,13 @@ pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> 
     // одна повторная попытка — на случай, если сохранённое устройство «протухло»
     let (data, w, h, pitch, hdr, turns) = with_gpu(hmon, duplicate).or_else(|_| with_gpu(hmon, duplicate))?;
     let mut image = turn(frame_to_rgba(&data, w, h, pitch, hdr, &m.device), turns);
+    // у части видеокарт и виртуальных экранов (Parsec, RDP) DXGI на неподвижном экране отдаёт пустой чёрный кадр
+    if is_black(&image) {
+        match grab_gdi(m.rect) {
+            Some(g) => { crate::log::line(&format!("{}: DXGI дал чёрный кадр, снято через GDI", m.device)); image = g; }
+            None => crate::log::line(&format!("{}: DXGI дал чёрный кадр, GDI тоже не снял", m.device)),
+        }
+    }
     if (image.width() as i32, image.height() as i32) != (m.rect.width(), m.rect.height()) {
         return Err(format!("размер кадра {}x{} (поворот {}°) не совпал с монитором {} {:?}", image.width(), image.height(), turns as u32 * 90, m.device, m.rect));
     }
@@ -220,6 +227,32 @@ pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> 
         }
     }
     Ok(Shot { image, origin: (m.rect.left, m.rect.top) })
+}
+
+fn is_black(img: &RgbaImage) -> bool { img.pixels().all(|p| p[0] | p[1] | p[2] == 0) }
+
+/// Запасной снимок прямоугольника экрана через GDI (без HDR, зато не зависит от DXGI).
+fn grab_gdi(r: Rect) -> Option<RgbaImage> {
+    let (w, h) = (r.width(), r.height());
+    if w <= 0 || h <= 0 { return None; }
+    // SAFETY: GDI-объекты создаём и освобождаем здесь же; буфер ровно w*h*4 под 32-битный DIB сверху вниз
+    unsafe {
+        let screen = GetDC(null_mut());
+        if screen.is_null() { return None; }
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY | CAPTUREBLT) != 0;
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+        let mut buf = vec![0u8; w as usize * h as usize * 4];
+        let lines = GetDIBits(mem, bmp, 0, h as u32, buf.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+        (ok && lines == h).then(|| frame_to_rgba(&buf, w as u32, h as u32, w as usize * 4, false, ""))
+    }
 }
 
 /// Кадр DXGI в положении панели → как его видит пользователь (монитор повёрнут на `turns` четвертей по часовой).
@@ -389,6 +422,16 @@ mod tests {
         assert_eq!(turn(img.clone(), 3).get_pixel(0, 2).0, [255, 0, 0, 255]);
         assert_eq!(turn(img.clone(), 2).get_pixel(2, 1).0, [255, 0, 0, 255]);
         assert_eq!(turn(img, 0).get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn black_frame_detected_and_gdi_grabs_real_monitor() {
+        assert!(is_black(&RgbaImage::from_pixel(3, 2, image::Rgba([0, 0, 0, 255]))));
+        assert!(!is_black(&RgbaImage::from_pixel(3, 2, image::Rgba([0, 1, 0, 255]))));
+        let m = &monitors()[0];
+        let g = grab_gdi(m.rect).expect("GDI не снял монитор");
+        assert_eq!((g.width() as i32, g.height() as i32), (m.rect.width(), m.rect.height()));
+        assert!(!is_black(&g), "GDI тоже дал чёрный кадр");
     }
 
     #[test]
