@@ -143,6 +143,14 @@ component Row inherits Rectangle {
 
 component Sep inherits Rectangle { height: 1px; background: Theme.separator; }
 
+// Плашка сочетания без правки: мышиные сочетания не настраиваются
+component KeyChip inherits Rectangle {
+    in property <string> text;
+    height: 30px; width: kt.preferred-width + 24px;
+    border-radius: Theme.radius-control; background: Theme.subtle;
+    kt := Text { text: root.text; font-family: Theme.font; font-size: Theme.body; color: Theme.text; }
+}
+
 component Section inherits Text {
     color: Theme.secondary;
     font-family: Theme.font;
@@ -160,7 +168,7 @@ component HotkeyField inherits Rectangle {
     property <bool> recording: Cfg.recording == index;
     property <string> default: index < Cfg.default-hotkeys.length ? Cfg.default-hotkeys[index] : "";
     height: 30px;
-    width: max(120px, row.preferred-width);
+    width: row.preferred-width;
     border-radius: Theme.radius-control;
     border-width: error != "" || recording ? 1px : 0px;
     border-color: error != "" ? Theme.red : Theme.accent;
@@ -183,11 +191,10 @@ component HotkeyField inherits Rectangle {
             color: root.recording || root.combo == "" ? Theme.tertiary : Theme.text;
         }
         Rectangle { width: 6px; }
-        if !root.recording: Rectangle {
+        if !root.recording && root.combo != root.default: Rectangle {
             width: 26px;
             border-radius: 6px;
             background: rs.has-hover ? Theme.subtle-pressed : transparent;
-            opacity: root.combo == root.default ? 0.55 : 1;
             accessible-role: button; accessible-label: "Вернуть по умолчанию: " + root.default;
             Text { text: "\u{E777}"; font-family: Theme.icons; font-size: 12px; color: Theme.secondary; }
             rs := TouchArea { mouse-cursor: pointer; clicked => { Cfg.reset-hotkey(root.index); } }
@@ -313,17 +320,17 @@ component HotkeysPage inherits VerticalLayout {
             }
         }
     }
-    Section { text: "Управление мышью"; }
+    Section { text: "Мышь: зажать обе кнопки"; }
     Card {
         VerticalLayout {
             Row {
-                title: "Левая + правая кнопки мыши — скриншот области";
-                Toggle { on: Cfg.mouse-shot; toggled(v) => { Cfg.mouse-shot = v; Cfg.changed(); } }
+                title: "Скриншот области";
+                HorizontalLayout { spacing: 12px; KeyChip { text: "ЛКМ + ПКМ"; } VerticalLayout { alignment: center; Toggle { on: Cfg.mouse-shot; toggled(v) => { Cfg.mouse-shot = v; Cfg.changed(); } } } }
             }
             Sep {}
             Row {
-                title: "Ctrl+Shift + левая + правая кнопки мыши — запись видео";
-                Toggle { on: Cfg.mouse-video; toggled(v) => { Cfg.mouse-video = v; Cfg.changed(); } }
+                title: "Запись видео";
+                HorizontalLayout { spacing: 12px; KeyChip { text: "Ctrl + Shift + ЛКМ + ПКМ"; } VerticalLayout { alignment: center; Toggle { on: Cfg.mouse-video; toggled(v) => { Cfg.mouse-video = v; Cfg.changed(); } } } }
             }
         }
     }
@@ -335,10 +342,9 @@ component ShotsPage inherits VerticalLayout {
     Section { text: "Куда сохранять"; }
     Card {
         VerticalLayout {
-            Row { title: "Буфер обмена"; hint: "Всегда: снимок можно сразу вставить через Ctrl+V."; Label { text: "всегда"; color: Theme.secondary; } }
-            Sep {}
             Row {
                 title: "Также сохранять на компьютер";
+                hint: "В буфер обмена снимок попадает всегда.";
                 Toggle { on: Cfg.also-save; toggled(v) => { Cfg.also-save = v; Cfg.changed(); } }
             }
             if Cfg.also-save: Sep {}
@@ -363,7 +369,7 @@ component ShotsPage inherits VerticalLayout {
         VerticalLayout {
             Row {
                 title: "Формат файла";
-                hint: "PNG — без потерь, чёткий текст. JPEG — меньше файл, мылит текст. WebP — без потерь и меньше PNG, но старые программы его не открывают.";
+                hint: "PNG — чёткий текст. JPEG — файл меньше. WebP открывается не везде.";
                 Segmented {
                     options: ["PNG", "JPEG", "WebP"];
                     segment-width: 64px;
@@ -593,15 +599,7 @@ component AboutPage inherits VerticalLayout {
                     spacing: 2px;
                     horizontal-stretch: 1;
                     Heading { text: "RustShoter"; font-size: 18px; }
-                    Text { text: "ЗАМЕЧАЙТЕ ДЕТАЛИ"; color: Theme.secondary; font-size: 9px; font-weight: 600; }
-                    Text { text: "Локально. Под рукой."; font-size: 12px; color: Theme.secondary; }
-                }
-                VerticalLayout { alignment: start;
-                    Rectangle {
-                        height: 24px; width: vt.preferred-width + 20px; border-radius: 12px; background: Theme.subtle;
-                        border-width: 1px; border-color: Theme.card-stroke;
-                        vt := Text { text: "Версия " + Cfg.version; font-size: 12px; color: Theme.secondary; }
-                    }
+                    Caption { text: "Версия " + Cfg.version + ", лицензия MIT"; horizontal-alignment: left; }
                 }
             }
             if root.egg: Rectangle {
@@ -631,20 +629,13 @@ component AboutPage inherits VerticalLayout {
                 text: "Скриншоты и запись экрана для Windows: редактор пометок, распознавание текста, видео со звуком. Без облака и подписок — в сеть ходит только проверка обновлений на GitHub.";
                 wrap: word-wrap;
             }
-            Caption { text: "Rust · Slint · Лицензия MIT"; horizontal-alignment: left; }
             Rectangle { height: 1px; background: Theme.separator; }
             HorizontalLayout {
                 HorizontalLayout {
                     spacing: 4px;
                     horizontal-stretch: 1;
                     alignment: start;
-                    // авторы — своими цветами; синий Rusty на тёмном фоне чуть светлее, иначе не читается
-                    Text { text: "Design by"; font-size: 12px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                    Text { text: "Rusty"; font-size: 12px; font-weight: 600; color: Theme.dark ? #4a8bb5 : #2d6588; vertical-alignment: center; }
-                    Text { text: "and"; font-size: 12px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                    Text { text: "Arronax"; font-size: 12px; font-weight: 600; color: #D48CD8; vertical-alignment: center; }
-                    Text { text: "·"; font-size: 12px; color: Theme.tertiary; vertical-alignment: center; }
-                    Text { text: "Made with Claude"; font-size: 12px; font-weight: 600; color: #D97757; vertical-alignment: center; }
+                    Text { text: "Design by Rusty and Arronax. Made with Claude"; font-size: 12px; color: Theme.secondary; vertical-alignment: center; }
                     Image { source: @image-url("assets/crab.svg"); width: 16px; height: 12px; y: (parent.height - self.height) / 2; }
                 }
                 Link { text: "github.com/Ubronies/RustShoter"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter"); } }
@@ -708,7 +699,7 @@ export component SettingsWindow inherits Window {
                 clicked => { if i == 3 { Cfg.refresh-devices(); } root.page = i; }
             }
             Rectangle {}
-            Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
+            Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; opacity: root.page < 4 ? 1 : 0; }
         }
         ScrollView {
             VerticalLayout {
@@ -716,7 +707,7 @@ export component SettingsWindow inherits Window {
                 padding-left: 12px;
                 spacing: 16px;
                 alignment: start;
-                Rectangle {
+                if root.page < 4: Rectangle {
                     height: 88px; border-radius: Theme.radius;
                     background: @linear-gradient(100deg, Theme.banner-from 0%, Theme.banner-to 100%);
                     border-width: 1px; border-color: Theme.accent.with-alpha(0.22);
@@ -724,12 +715,12 @@ export component SettingsWindow inherits Window {
                         VerticalLayout { alignment: center; Rectangle { width: 44px; height: 44px; border-radius: 12px; background: Theme.card.with-alpha(0.6);
                             border-width: 1px; border-color: Theme.card-stroke;
                             Image { x: 10px; y: 10px; width: 24px; height: 24px;
-                                source: root.page == 0 ? StudioIcons.settings : root.page == 1 ? StudioIcons.keyboard : root.page == 2 ? StudioIcons.region : root.page == 3 ? StudioIcons.video : StudioIcons.sparkles; }
+                                source: root.page == 0 ? StudioIcons.settings : root.page == 1 ? StudioIcons.keyboard : root.page == 2 ? StudioIcons.region : StudioIcons.video; }
                         } }
                         VerticalLayout { alignment: center; spacing: 4px; horizontal-stretch: 1;
-                            Text { text: root.page == 0 ? "Под ваш ритм" : root.page == 1 ? "Горячие клавиши" : root.page == 2 ? "Скриншоты" : root.page == 3 ? "Запись экрана" : "RustShoter";
+                            Text { text: root.page == 0 ? "Общие" : root.page == 1 ? "Горячие клавиши" : root.page == 2 ? "Скриншоты" : "Видео";
                                 color: Theme.text; font-family: Theme.display-font; font-size: 25px; font-weight: 600; overflow: elide; }
-                            Text { text: root.page == 0 ? "Поведение, запуск и оформление" : root.page == 1 ? "Меньше движений — быстрее к результату" : root.page == 2 ? "Курсор, формат и сохранение снимков" : root.page == 3 ? "Качество, звук и оформление видео" : "Небольшой инструмент для важных деталей";
+                            Text { text: root.page == 0 ? "Запуск, тихий режим и тема" : root.page == 1 ? "Сочетания клавиш и мыши" : root.page == 2 ? "Куда сохранять, формат и редактор" : "Качество, звук, камера и сохранение";
                                 color: Theme.secondary; font-size: 12px; wrap: word-wrap; }
                         }
                     }

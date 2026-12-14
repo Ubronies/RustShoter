@@ -43,7 +43,7 @@ export component HistoryWindow inherits Window {
             Button { text: "Папка"; glyph: "\u{E838}"; clicked => { root.open-folder(); } }
         }
         if shots.length == 0: Rectangle {
-            border-radius: 16px; background: Theme.card; border-width: 1px; border-color: Theme.card-stroke;
+            border-radius: Theme.radius; background: Theme.card; border-width: 1px; border-color: Theme.card-stroke;
             VerticalLayout { alignment: center; padding: 28px; spacing: 14px;
                 Image { source: StudioIcons.brand; width: 68px; height: 68px; x: (parent.width - self.width) / 2; }
                 Heading { text: root.loading ? "Собираем ваши кадры…" : "Здесь будут ваши снимки"; font-size: 20px; horizontal-alignment: center; }

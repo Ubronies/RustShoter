@@ -60,7 +60,7 @@ impl Paint {
             }
             FOOTER => {
                 let band = CreateSolidBrush(rgb(t.lead)); FillRect(dc, &self.inset(r, 0, 6, 0, 0), band); let _ = DeleteObject(band.into());
-                self.text(dc, &format!("RustShoter {} · локально", self.version), self.inset(r, 16, 6, 16, 0), 1, t.muted, DT_CENTER);
+                self.text(dc, &format!("RustShoter {}", self.version), self.inset(r, 16, 6, 16, 0), 1, t.muted, DT_CENTER);
             }
             id if id >= 100 => { let b = CreateSolidBrush(rgb(line)); FillRect(dc, &self.rect(r, 18, 6, 18, 7), b); let _ = DeleteObject(b.into()); }
             id => {
