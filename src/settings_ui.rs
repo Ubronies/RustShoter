@@ -46,6 +46,9 @@ pub fn window_chrome(w: &slint::Window, dark: bool) -> bool {
     }
 }
 
+/// «Ctrl+Shift+D» → «Ctrl + Shift + D»: так сочетание читается в поле настроек.
+fn spaced(k: &str) -> String { k.replace('+', " + ") }
+
 fn hotkey_list(h: &Hotkeys) -> [String; 7] {
     [h.region.clone(), h.window.clone(), h.monitor.clone(), h.desktop.clone(), h.record.clone(), h.pause.clone(), h.draw.clone()]
 }
@@ -144,7 +147,8 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
     cfg.set_palette(s.palette.index());
     cfg.set_theme(s.theme as i32);
-    cfg.set_hotkeys(strings(hotkey_list(&s.hotkeys)));
+    cfg.set_hotkeys(strings(hotkey_list(&s.hotkeys).map(|k| spaced(&k))));
+    cfg.set_default_hotkeys(strings(hotkey_list(&Hotkeys::default()).map(|k| spaced(&k))));
     cfg.set_mouse_shot(s.mouse_both_screenshot);
     cfg.set_mouse_video(s.mouse_both_video);
     cfg.set_also_save(s.also_save_file);
@@ -271,7 +275,7 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         let Some(c) = vk_of(&text).and_then(|vk| hotkeys::from_key_event(mods, vk)) else { return };
         flow::update(|s| *hotkey_slot(&mut s.hotkeys, i as usize) = hotkeys::format(&c));
         let cfg = w.global::<Cfg>();
-        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys)));
+        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys).map(|k| spaced(&k))));
         cfg.set_recording(-1);
         apply_hotkeys(&cfg);
     });
@@ -280,7 +284,15 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         let Some(w) = ww.upgrade() else { return };
         flow::update(|s| hotkey_slot(&mut s.hotkeys, i as usize).clear());
         let cfg = w.global::<Cfg>();
-        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys)));
+        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys).map(|k| spaced(&k))));
+        apply_hotkeys(&cfg);
+    });
+    let ww = w.as_weak();
+    cfg.on_reset_hotkey(move |i| {
+        let Some(w) = ww.upgrade() else { return };
+        flow::update(|s| *hotkey_slot(&mut s.hotkeys, i as usize) = hotkey_list(&Hotkeys::default())[i as usize].clone());
+        let cfg = w.global::<Cfg>();
+        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys).map(|k| spaced(&k))));
         apply_hotkeys(&cfg);
     });
     let ww = w.as_weak();
@@ -560,6 +572,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let w = SettingsWindow::new().unwrap();
         w.window().set_size(slint::PhysicalSize::new(980, 700));
+        // как вживую: сочетания по умолчанию, одно изменено, сохранение в файл включено
+        let cfg = w.global::<Cfg>();
+        let mut keys = hotkey_list(&Hotkeys::default());
+        cfg.set_default_hotkeys(strings(keys.clone().map(|k| spaced(&k))));
+        keys[1] = "Ctrl+Alt+W".into();
+        cfg.set_hotkeys(strings(keys.map(|k| spaced(&k))));
+        cfg.set_version("0.5.3".into());
+        cfg.set_also_save(true);
+        w.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
+        cfg.set_shots_dir(r"C:\Users\User\Pictures\RustShoter".into());
         w.show().unwrap();
         for dark in [true, false] {
             w.global::<Theme>().set_dark(dark);

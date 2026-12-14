@@ -40,6 +40,7 @@ fn done(r: Result<Option<update::Release>, String>, manual: bool) {
         return report(&format!("Доступна версия {}, но в релизе нет exe — скачайте со страницы GitHub", rel.version), true);
     };
     report(&format!("Доступна версия {}", rel.version), false);
+    crate::tray::set_update(Some(rel.version.clone()));
     let Ok(exe) = std::env::current_exe() else { return };
     PENDING.with(|p| *p.borrow_mut() = Some((url, exe)));
     // вопрос — полоской сверху в окне настроек, а не отдельным системным окном

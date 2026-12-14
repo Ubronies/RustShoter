@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[path = "tray_actions.rs"] mod commands;
 pub use commands::TrayCmd;
-use commands::MENU;
+use commands::{MENU, MODES};
 #[path = "tray_menu.rs"] mod themed_menu;
 
 const CLASS: &str = "RustShoter.tray";
@@ -30,6 +30,8 @@ thread_local! {
     static SILENT: Cell<bool> = const { Cell::new(false) };
     static RECORDING: Cell<bool> = const { Cell::new(false) };
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
+    // найденная новая версия: тогда в меню появляется пункт «Доступна версия …»
+    static UPDATE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 
@@ -83,6 +85,7 @@ pub fn wait_gone() {
 
 /// Показывать ли в меню «Установить в систему».
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
+pub fn set_update(version: Option<String>) { UPDATE.with(|u| *u.borrow_mut() = version); }
 
 /// Попросить уже запущенную копию выйти и подождать до 3 с, пока её окно исчезнет.
 pub fn ask_running_to_quit() {
@@ -236,10 +239,10 @@ unsafe fn menu(h: HWND) {
         let mut anchor = POINT { x: 0, y: 0 };
         // SAFETY: local output pointer; no settings or input changes.
         unsafe { GetCursorPos(&mut anchor); }
-        let state = themed_menu::State { palette: crate::settings_ui::ui_palette(), dark: crate::settings_ui::ui_dark(),
+        let state = themed_menu::State { dark: crate::settings_ui::ui_dark(),
             silent: SILENT.with(Cell::get), recording: RECORDING.with(Cell::get), can_install: CAN_INSTALL.with(Cell::get) };
         // SAFETY: owner belongs to this UI thread; existing commands are dispatched after dismissal.
-        if let Ok(command) = unsafe { themed_menu::show(windows::Win32::Foundation::HWND(h), windows::Win32::Foundation::POINT { x: anchor.x, y: anchor.y }, state, env!("CARGO_PKG_VERSION")) } {
+        if let Ok(command) = unsafe { themed_menu::show(windows::Win32::Foundation::HWND(h), windows::Win32::Foundation::POINT { x: anchor.x, y: anchor.y }, state, env!("CARGO_PKG_VERSION"), UPDATE.with(|u| u.borrow().clone())) } {
             if let Some(command) = command { send(command); }
             return;
         }
@@ -250,10 +253,19 @@ unsafe fn menu(h: HWND) {
         for &(id, text, cmd) in MENU {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
             if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
+            let update = UPDATE.with(|u| u.borrow().clone());
+            if cmd == Some(TrayCmd::Update) && update.is_none() { continue; }
             let checked = cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
             // во время записи тот же пункт её останавливает — и называется так
-            let t = wide(if cmd == Some(TrayCmd::Video) && RECORDING.with(Cell::get) { "Остановить запись	Ctrl+Shift+PrtScr" } else { text });
+            let t = wide(&if cmd == Some(TrayCmd::Video) && RECORDING.with(Cell::get) { "Остановить запись\tCtrl+Shift+PrtScr".to_string() }
+                else if let (Some(TrayCmd::Update), Some(v)) = (cmd, &update) { format!("Доступна версия {v}") } else { text.to_string() });
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
+            if id == 1 {
+                let sub = CreatePopupMenu();
+                for &(mid, mtext, _) in MODES { let mt = wide(mtext); AppendMenuW(sub, MF_STRING, mid, mt.as_ptr()); }
+                let st = wide("Режим скриншота");
+                AppendMenuW(m, MF_POPUP, sub as usize, st.as_ptr());
+            }
         }
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
@@ -261,7 +273,7 @@ unsafe fn menu(h: HWND) {
         let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
         DestroyMenu(m);
         PostMessageW(h, WM_NULL, 0, 0); // MSDN: иначе меню при следующем вызове может не закрыться
-        if let Some(cmd) = MENU.iter().find(|e| e.0 == id && id != 0).and_then(|e| e.2) { send(cmd); }
+        if let Some(cmd) = commands::find(id).and_then(|e| e.2) { send(cmd); }
     }
 }
 

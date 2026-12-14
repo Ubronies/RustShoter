@@ -84,7 +84,7 @@ fn main() {
         TrayCmd::Settings => show_settings(),
         TrayCmd::About => settings_ui::show_about(),
         // меню трея гаснет плавно — снимаем, когда его уже нет на экране
-        TrayCmd::Screenshot => later(Action::Region),
+        TrayCmd::Shot(a) => later(a),
         TrayCmd::Video => later(Action::Record),
         TrayCmd::Click => match flow::settings().tray_click {
             TrayClick::ShowPanel => settings_ui::show_pick_panel(),
@@ -100,7 +100,8 @@ fn main() {
             Err(e) => tray::toast("RustShoter", &format!("Не установилось: {e}")),
         },
         TrayCmd::History => history_ui::show(),
-        TrayCmd::CheckUpdates => update_ui::check(true),
+        // пункт есть только при найденной версии: «О программе» с полоской «Обновить»
+        TrayCmd::Update => settings_ui::show_about(),
         TrayCmd::Quit => { let _ = slint::quit_event_loop(); }
     }});
     if cur.check_updates { update_ui::check(false); }

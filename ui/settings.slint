@@ -71,6 +71,9 @@ export global Cfg {
     callback record-key(int, string, bool, bool, bool, bool);
     callback record-stop();
     callback clear-hotkey(int);
+    // вернуть сочетание по умолчанию; кнопка видна, только если сочетание изменено
+    in property <[string]> default-hotkeys;
+    callback reset-hotkey(int);
     callback disable-snipping();
     // О программе: проверка обновлений и ссылки на GitHub
     in property <string> update-status;
@@ -95,21 +98,17 @@ component NavItem inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
     callback clicked();
-    height: 46px;
-    border-radius: 10px;
-    background: selected ? Theme.accent.with-alpha(0.13) : t.has-hover ? Theme.subtle : transparent;
+    height: 36px;
+    border-radius: 8px;
+    background: selected ? Theme.selected : t.has-hover ? Theme.subtle : transparent;
     animate background { duration: Theme.quick; }
     accessible-role: tab; accessible-label: text; accessible-checked: selected;
     accessible-action-default => { root.clicked(); }
-    Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; }
+    Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; animate height { duration: Theme.quick; } }
     HorizontalLayout {
         padding-left: 14px;
         spacing: 12px;
-        VerticalLayout { alignment: center; Rectangle {
-            width: 30px; height: 30px; border-radius: 9px;
-            background: root.selected ? Theme.accent.with-alpha(0.12) : Theme.subtle;
-            Image { source: root.icon; x: 5px; y: 5px; width: 20px; height: 20px; }
-        } }
+        VerticalLayout { alignment: center; Image { source: root.icon; width: 18px; height: 18px; } }
         Label { text: root.text; }
     }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -123,13 +122,13 @@ component Row inherits Rectangle {
     in property <string> hint;
     in property <length> indent;
     // Slint не растит строку под перенесённый текст внутри карточки: меряем сами по настоящей ширине колонки
-    min-height: max(56px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 20px);
+    min-height: max(48px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 18px);
     m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
     HorizontalLayout {
         padding-left: 16px + root.indent;
         padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
+        padding-top: 9px;
+        padding-bottom: 9px;
         spacing: 16px;
         tc := VerticalLayout {
             alignment: center;
@@ -145,10 +144,12 @@ component Row inherits Rectangle {
 component Sep inherits Rectangle { height: 1px; background: Theme.separator; }
 
 component Section inherits Text {
-    color: Theme.text;
-    font-family: Theme.display-font;
-    font-size: Theme.body-strong;
+    color: Theme.secondary;
+    font-family: Theme.font;
+    font-size: 13px;
     font-weight: 600;
+    height: self.preferred-height + 6px;
+    vertical-alignment: bottom;
 }
 
 // Поле сочетания клавиш: клик — «Нажмите сочетание…», крестик очищает, занятое — красная рамка.
@@ -157,34 +158,48 @@ component HotkeyField inherits Rectangle {
     in property <string> combo;
     in property <string> error;
     property <bool> recording: Cfg.recording == index;
-    width: 220px;
-    height: 32px;
+    property <string> default: index < Cfg.default-hotkeys.length ? Cfg.default-hotkeys[index] : "";
+    height: 30px;
+    width: max(120px, row.preferred-width);
     border-radius: Theme.radius-control;
-    border-width: 1px;
-    border-color: error != "" ? Theme.red : recording ? Theme.accent : Theme.control-stroke;
-    background: recording ? Theme.card : t.has-hover ? Theme.subtle : Theme.control;
+    border-width: error != "" || recording ? 1px : 0px;
+    border-color: error != "" ? Theme.red : Theme.accent;
+    background: recording ? Theme.card : t.has-hover ? Theme.subtle-pressed : Theme.subtle;
+    animate background { duration: Theme.quick; }
     t := TouchArea {
         mouse-cursor: pointer;
         clicked => { Cfg.recording = root.index; fs.focus(); Cfg.record-start(root.index); }
     }
-    Text {
-        x: 10px;
-        width: parent.width - 40px;
-        height: parent.height;
-        vertical-alignment: center;
-        overflow: elide;
-        font-family: Theme.font;
-        font-size: Theme.body;
-        text: root.recording ? "Нажмите сочетание…" : root.combo == "" ? "Не задано" : root.combo;
-        color: root.recording || root.combo == "" ? Theme.tertiary : Theme.text;
-    }
-    if !root.recording && root.combo != "": Rectangle {
-        x: parent.width - 30px;
-        width: 26px; height: 26px;
-        border-radius: Theme.radius-control;
-        background: c.has-hover ? Theme.subtle : transparent;
-        Text { text: "\u{E711}"; font-family: Theme.icons; font-size: 10px; color: Theme.secondary; }
-        c := TouchArea { mouse-cursor: pointer; clicked => { Cfg.clear-hotkey(root.index); } }
+    row := HorizontalLayout {
+        alignment: end;
+        padding-left: 12px;
+        padding-right: 3px;
+        spacing: 0px;
+        Text {
+            vertical-alignment: center;
+            font-family: Theme.font;
+            font-size: Theme.body;
+            text: root.recording ? "Нажмите сочетание…" : root.combo == "" ? "Не задано" : root.combo;
+            color: root.recording || root.combo == "" ? Theme.tertiary : Theme.text;
+        }
+        Rectangle { width: 6px; }
+        if !root.recording: Rectangle {
+            width: 26px;
+            border-radius: 6px;
+            background: rs.has-hover ? Theme.subtle-pressed : transparent;
+            opacity: root.combo == root.default ? 0.55 : 1;
+            accessible-role: button; accessible-label: "Вернуть по умолчанию: " + root.default;
+            Text { text: "\u{E777}"; font-family: Theme.icons; font-size: 12px; color: Theme.secondary; }
+            rs := TouchArea { mouse-cursor: pointer; clicked => { Cfg.reset-hotkey(root.index); } }
+        }
+        if !root.recording && root.combo != "": Rectangle {
+            width: 26px;
+            border-radius: 6px;
+            background: c.has-hover ? Theme.subtle-pressed : transparent;
+            accessible-role: button; accessible-label: "Очистить";
+            Text { text: "\u{E711}"; font-family: Theme.icons; font-size: 10px; color: Theme.secondary; }
+            c := TouchArea { mouse-cursor: pointer; clicked => { Cfg.clear-hotkey(root.index); } }
+        }
     }
     fs := FocusScope {
         enabled: root.recording;
@@ -206,21 +221,7 @@ component HotkeyField inherits Rectangle {
 
 component GeneralPage inherits VerticalLayout {
     spacing: 8px;
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Тихий режим";
-                hint: "Скриншот экрана сразу в буфер: без оверлея и уведомлений, полноэкранные игры не сворачиваются.";
-                Toggle { on: Cfg.silent; toggled(v) => { Cfg.silent = v; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Включать автоматически в полноэкранных приложениях";
-                indent: 20px;
-                Toggle { on: Cfg.silent-auto; toggled(v) => { Cfg.silent-auto = v; Cfg.changed(); } }
-            }
-        }
-    }
+    Section { text: "Система и запуск"; }
     Card {
         VerticalLayout {
             Row {
@@ -248,28 +249,39 @@ component GeneralPage inherits VerticalLayout {
             Row {
                 title: "Действие по клику в трее";
                 ComboBox {
-                    width: 220px;
                     options: ["Показать панель выбора", "Скриншот области", "Запись видео"];
                     selected: Cfg.tray-click;
                     chosen(i) => { Cfg.tray-click = i; Cfg.changed(); }
                 }
             }
+        }
+    }
+    Section { text: "Тихий режим"; }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Тихий режим";
+                hint: "Скриншот экрана сразу в буфер: без оверлея и уведомлений, полноэкранные игры не сворачиваются.";
+                Toggle { on: Cfg.silent; toggled(v) => { Cfg.silent = v; Cfg.changed(); } }
+            }
             Sep {}
+            Row {
+                title: "Включать автоматически в полноэкранных приложениях";
+                indent: 20px;
+                Toggle { on: Cfg.silent-auto; toggled(v) => { Cfg.silent-auto = v; Cfg.changed(); } }
+            }
+        }
+    }
+    Section { text: "Внешний вид"; }
+    Card {
+        VerticalLayout {
             Row {
                 title: "Тема";
                 ComboBox {
-                    width: 220px;
                     options: ["Как в системе", "Светлая", "Тёмная"];
                     selected: Cfg.theme;
                     chosen(i) => { Cfg.theme = i; Cfg.changed(); }
                 }
-            }
-            Sep {}
-            Row {
-                title: "Цветовая палитра";
-                hint: "Светлый и тёмный варианты есть у каждой палитры.";
-                ComboBox { width: 220px; options: ["Focus · янтарь", "Rusty · лёд", "Iris · сирень", "Grove · мята"];
-                    selected: Cfg.palette; chosen(i) => { Cfg.palette = i; Cfg.changed(); } }
             }
         }
     }
@@ -284,6 +296,7 @@ component HotkeysPage inherits VerticalLayout {
         action: Cfg.prtscr-relogin ? "" : "Отключить";
         acted => { Cfg.disable-snipping(); }
     }
+    Section { text: "Комбинации клавиш"; }
     Card {
         VerticalLayout {
             for name[i] in ["Скриншот области", "Скриншот окна", "Скриншот экрана", "Скриншот всех экранов", "Запись видео", "Пауза записи", "Рисование на экране"]: VerticalLayout {
@@ -300,6 +313,7 @@ component HotkeysPage inherits VerticalLayout {
             }
         }
     }
+    Section { text: "Управление мышью"; }
     Card {
         VerticalLayout {
             Row {
@@ -402,7 +416,6 @@ component VideoPage inherits VerticalLayout {
                 title: "Качество";
                 hint: "Больше область — уменьшается до этого размера. Выше качество — больше файл.";
                 ComboBox {
-                    width: 220px;
                     options: ["720p, 30 кадров", "1080p, 30 кадров", "1080p, 60 кадров", "1440p, 60 кадров", "4K, 60 кадров"];
                     selected: Cfg.video-quality;
                     chosen(i) => { Cfg.video-quality = i; Cfg.changed(); }
@@ -421,13 +434,13 @@ component VideoPage inherits VerticalLayout {
         VerticalLayout {
             Row {
                 title: "Микрофон";
-                ComboBox { width: 260px; options: Cfg.mic-options; selected: Cfg.mic; chosen(i) => { Cfg.mic = i; Cfg.changed(); } }
+                ComboBox { options: Cfg.mic-options; selected: Cfg.mic; chosen(i) => { Cfg.mic = i; Cfg.changed(); } }
             }
             Sep {}
             Row {
                 title: "Звук компьютера";
                 hint: "То, что играет в колонках или наушниках.";
-                ComboBox { width: 260px; options: Cfg.sys-options; selected: Cfg.sys; chosen(i) => { Cfg.sys = i; Cfg.changed(); } }
+                ComboBox { options: Cfg.sys-options; selected: Cfg.sys; chosen(i) => { Cfg.sys = i; Cfg.changed(); } }
             }
             Sep {}
             Row {
@@ -436,13 +449,13 @@ component VideoPage inherits VerticalLayout {
             }
         }
     }
-    Section { text: "Камера"; }
+    Section { text: "Камера и курсор"; }
     Card {
         VerticalLayout {
             Row {
                 title: "Камера";
                 hint: "Круг с камерой в углу записи, его можно перетащить.";
-                ComboBox { width: 260px; options: Cfg.cam-options; selected: Cfg.cam; chosen(i) => { Cfg.cam = i; Cfg.changed(); } }
+                ComboBox { options: Cfg.cam-options; selected: Cfg.cam; chosen(i) => { Cfg.cam = i; Cfg.changed(); } }
             }
             if Cfg.cam > 0: Sep {}
             if Cfg.cam > 0: Row {
@@ -454,11 +467,7 @@ component VideoPage inherits VerticalLayout {
                     changed(i) => { Cfg.cam-size = i; Cfg.changed(); }
                 }
             }
-        }
-    }
-    Section { text: "Курсор"; }
-    Card {
-        VerticalLayout {
+            Sep {}
             Row {
                 title: "Подсвечивать курсор";
                 Toggle { on: Cfg.hl-cursor; toggled(v) => { Cfg.hl-cursor = v; Cfg.changed(); } }
@@ -561,7 +570,6 @@ component AboutPage inherits VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
                 spacing: 14px;
-                alignment: start;
                 Rectangle {
                     width: 56px;
                     height: 56px;
@@ -583,17 +591,17 @@ component AboutPage inherits VerticalLayout {
                 VerticalLayout {
                     alignment: center;
                     spacing: 2px;
-                    VerticalLayout { alignment: center; spacing: 2px;
+                    horizontal-stretch: 1;
                     Heading { text: "RustShoter"; font-size: 18px; }
                     Text { text: "ЗАМЕЧАЙТЕ ДЕТАЛИ"; color: Theme.secondary; font-size: 9px; font-weight: 600; }
+                    Text { text: "Локально. Под рукой."; font-size: 12px; color: Theme.secondary; }
                 }
+                VerticalLayout { alignment: start;
                     Rectangle {
-                height: 68px; border-radius: 10px; background: Theme.card;
-                VerticalLayout { padding: 10px; spacing: 4px;
-                    Text { text: "Локально. Под рукой."; font-size: 12px; font-weight: 600; color: Theme.text; }
-                    Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
-                }
-            }
+                        height: 24px; width: vt.preferred-width + 20px; border-radius: 12px; background: Theme.subtle;
+                        border-width: 1px; border-color: Theme.card-stroke;
+                        vt := Text { text: "Версия " + Cfg.version; font-size: 12px; color: Theme.secondary; }
+                    }
                 }
             }
             if root.egg: Rectangle {
@@ -673,18 +681,21 @@ export component SettingsWindow inherits Window {
     property <bool> naming;
     property <bool> naming-video;
 
-    Rectangle { width: 228px; background: Theme.rail; }
+    Rectangle { width: 240px; background: Theme.rail; }
     HorizontalLayout {
         VerticalLayout {
-            width: 228px;
+            width: 240px;
             padding: 12px;
-            spacing: 4px;
+            padding-top: 16px;
+            spacing: 2px;
             HorizontalLayout {
-                padding: 8px;
-                padding-bottom: 16px;
+                padding: 6px;
+                padding-bottom: 18px;
                 spacing: 10px;
-                Image { source: StudioIcons.brand; width: 38px; height: 38px; }
-                Heading { text: "RustShoter"; font-size: Theme.display; }
+                VerticalLayout { alignment: center; Rectangle { width: 40px; height: 40px; border-radius: 11px; background: Theme.subtle;
+                    border-width: 1px; border-color: Theme.card-stroke;
+                    Image { source: StudioIcons.brand; width: 28px; height: 28px; } } }
+                Heading { text: "RustShoter"; font-size: Theme.display; vertical-alignment: center; }
             }
             for n[i] in [
                 { g: StudioIcons.settings, t: "Общие" },
@@ -706,10 +717,12 @@ export component SettingsWindow inherits Window {
                 spacing: 16px;
                 alignment: start;
                 Rectangle {
-                    height: 94px; border-radius: 14px;
-                    background: @linear-gradient(115deg, Theme.banner-from 0%, Theme.banner-to 100%);
+                    height: 88px; border-radius: Theme.radius;
+                    background: @linear-gradient(100deg, Theme.banner-from 0%, Theme.banner-to 100%);
+                    border-width: 1px; border-color: Theme.accent.with-alpha(0.22);
                     HorizontalLayout { padding: 18px; spacing: 14px;
-                        VerticalLayout { alignment: center; Rectangle { width: 44px; height: 44px; border-radius: 13px; background: Theme.card;
+                        VerticalLayout { alignment: center; Rectangle { width: 44px; height: 44px; border-radius: 12px; background: Theme.card.with-alpha(0.6);
+                            border-width: 1px; border-color: Theme.card-stroke;
                             Image { x: 10px; y: 10px; width: 24px; height: 24px;
                                 source: root.page == 0 ? StudioIcons.settings : root.page == 1 ? StudioIcons.keyboard : root.page == 2 ? StudioIcons.region : root.page == 3 ? StudioIcons.video : StudioIcons.sparkles; }
                         } }
@@ -731,8 +744,8 @@ export component SettingsWindow inherits Window {
     }
     // обновление: выезжает сверху над содержимым и уезжает обратно
     Rectangle {
-        x: 240px;
-        width: root.width - 240px - 24px;
+        x: 252px;
+        width: root.width - 252px - 24px;
         height: bl.preferred-height;
         y: Cfg.banner != "" ? 12px : -self.height - 24px;
         animate y { duration: Theme.normal; easing: ease-out; }

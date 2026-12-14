@@ -54,13 +54,10 @@ export component Icon inherits Text {
 }
 
 export component Card inherits Rectangle {
-    background: Theme.card;
+    background: Theme.layer;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.card-stroke;
-    drop-shadow-blur: 8px;
-    drop-shadow-offset-y: 2px;
-    drop-shadow-color: Theme.card-shadow;
 }
 
 export component Link inherits Text {
@@ -707,17 +704,20 @@ export component ComboBox inherits Rectangle {
     in property <int> selected;
     in property <bool> enabled: true;
     callback chosen(int);
-    height: 32px;
+    height: 30px;
+    // по тексту выбранного пункта, но не шире 280 px (длинные имена устройств)
+    preferred-width: min(280px, cur.preferred-width + 48px);
+    min-width: min(140px, cur.preferred-width + 48px);
+    horizontal-stretch: 0;
     border-radius: Theme.radius-control;
-    background: area.has-hover ? Theme.subtle : Theme.control;
-    border-width: 1px;
-    border-color: Theme.control-stroke;
+    background: area.pressed ? Theme.subtle-pressed : area.has-hover ? Theme.subtle-pressed : Theme.subtle;
+    animate background { duration: Theme.quick; }
     opacity: enabled ? 1 : 0.45;
     HorizontalLayout {
         padding-left: 11px;
         padding-right: 10px;
         spacing: 8px;
-        Text {
+        cur := Text {
             horizontal-stretch: 1;
             text: root.selected >= 0 && root.selected < root.options.length ? root.options[root.selected] : "—";
             color: Theme.text;

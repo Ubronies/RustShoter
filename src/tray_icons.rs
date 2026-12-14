@@ -1,14 +1,24 @@
-// Embedded menu images, generated from the same StudioIcons set.
-pub fn images(palette:i32,dark:bool)->[&'static [u8];11] {
-    match (palette,dark) {
-        (0,true)=>[include_bytes!("../ui/tray-icons/brand-dark.png"),include_bytes!("../ui/tray-icons/dark/region.png"),include_bytes!("../ui/tray-icons/dark/video.png"),include_bytes!("../ui/tray-icons/dark/history.png"),include_bytes!("../ui/tray-icons/dark/moon.png"),include_bytes!("../ui/tray-icons/dark/settings.png"),include_bytes!("../ui/tray-icons/dark/info.png"),include_bytes!("../ui/tray-icons/dark/refresh.png"),include_bytes!("../ui/tray-icons/dark/power.png"),include_bytes!("../ui/tray-icons/dark/download.png"),include_bytes!("../ui/tray-icons/dark/stop.png")],
-        (0,false)=>[include_bytes!("../ui/tray-icons/brand-light.png"),include_bytes!("../ui/tray-icons/light/region.png"),include_bytes!("../ui/tray-icons/light/video.png"),include_bytes!("../ui/tray-icons/light/history.png"),include_bytes!("../ui/tray-icons/light/moon.png"),include_bytes!("../ui/tray-icons/light/settings.png"),include_bytes!("../ui/tray-icons/light/info.png"),include_bytes!("../ui/tray-icons/light/refresh.png"),include_bytes!("../ui/tray-icons/light/power.png"),include_bytes!("../ui/tray-icons/light/download.png"),include_bytes!("../ui/tray-icons/light/stop.png")],
-        (1,true)=>[include_bytes!("../ui/tray-icons/brand-dark.png"),include_bytes!("../ui/tray-icons/rusty-dark/region.png"),include_bytes!("../ui/tray-icons/rusty-dark/video.png"),include_bytes!("../ui/tray-icons/rusty-dark/history.png"),include_bytes!("../ui/tray-icons/rusty-dark/moon.png"),include_bytes!("../ui/tray-icons/rusty-dark/settings.png"),include_bytes!("../ui/tray-icons/rusty-dark/info.png"),include_bytes!("../ui/tray-icons/rusty-dark/refresh.png"),include_bytes!("../ui/tray-icons/rusty-dark/power.png"),include_bytes!("../ui/tray-icons/rusty-dark/download.png"),include_bytes!("../ui/tray-icons/rusty-dark/stop.png")],
-        (1,false)=>[include_bytes!("../ui/tray-icons/brand-light.png"),include_bytes!("../ui/tray-icons/rusty-light/region.png"),include_bytes!("../ui/tray-icons/rusty-light/video.png"),include_bytes!("../ui/tray-icons/rusty-light/history.png"),include_bytes!("../ui/tray-icons/rusty-light/moon.png"),include_bytes!("../ui/tray-icons/rusty-light/settings.png"),include_bytes!("../ui/tray-icons/rusty-light/info.png"),include_bytes!("../ui/tray-icons/rusty-light/refresh.png"),include_bytes!("../ui/tray-icons/rusty-light/power.png"),include_bytes!("../ui/tray-icons/rusty-light/download.png"),include_bytes!("../ui/tray-icons/rusty-light/stop.png")],
-        (2,true)=>[include_bytes!("../ui/tray-icons/brand-dark.png"),include_bytes!("../ui/tray-icons/iris-dark/region.png"),include_bytes!("../ui/tray-icons/iris-dark/video.png"),include_bytes!("../ui/tray-icons/iris-dark/history.png"),include_bytes!("../ui/tray-icons/iris-dark/moon.png"),include_bytes!("../ui/tray-icons/iris-dark/settings.png"),include_bytes!("../ui/tray-icons/iris-dark/info.png"),include_bytes!("../ui/tray-icons/iris-dark/refresh.png"),include_bytes!("../ui/tray-icons/iris-dark/power.png"),include_bytes!("../ui/tray-icons/iris-dark/download.png"),include_bytes!("../ui/tray-icons/iris-dark/stop.png")],
-        (2,false)=>[include_bytes!("../ui/tray-icons/brand-light.png"),include_bytes!("../ui/tray-icons/iris-light/region.png"),include_bytes!("../ui/tray-icons/iris-light/video.png"),include_bytes!("../ui/tray-icons/iris-light/history.png"),include_bytes!("../ui/tray-icons/iris-light/moon.png"),include_bytes!("../ui/tray-icons/iris-light/settings.png"),include_bytes!("../ui/tray-icons/iris-light/info.png"),include_bytes!("../ui/tray-icons/iris-light/refresh.png"),include_bytes!("../ui/tray-icons/iris-light/power.png"),include_bytes!("../ui/tray-icons/iris-light/download.png"),include_bytes!("../ui/tray-icons/iris-light/stop.png")],
-        (3,true)=>[include_bytes!("../ui/tray-icons/brand-dark.png"),include_bytes!("../ui/tray-icons/grove-dark/region.png"),include_bytes!("../ui/tray-icons/grove-dark/video.png"),include_bytes!("../ui/tray-icons/grove-dark/history.png"),include_bytes!("../ui/tray-icons/grove-dark/moon.png"),include_bytes!("../ui/tray-icons/grove-dark/settings.png"),include_bytes!("../ui/tray-icons/grove-dark/info.png"),include_bytes!("../ui/tray-icons/grove-dark/refresh.png"),include_bytes!("../ui/tray-icons/grove-dark/power.png"),include_bytes!("../ui/tray-icons/grove-dark/download.png"),include_bytes!("../ui/tray-icons/grove-dark/stop.png")],
-        (3,false)=>[include_bytes!("../ui/tray-icons/brand-light.png"),include_bytes!("../ui/tray-icons/grove-light/region.png"),include_bytes!("../ui/tray-icons/grove-light/video.png"),include_bytes!("../ui/tray-icons/grove-light/history.png"),include_bytes!("../ui/tray-icons/grove-light/moon.png"),include_bytes!("../ui/tray-icons/grove-light/settings.png"),include_bytes!("../ui/tray-icons/grove-light/info.png"),include_bytes!("../ui/tray-icons/grove-light/refresh.png"),include_bytes!("../ui/tray-icons/grove-light/power.png"),include_bytes!("../ui/tray-icons/grove-light/download.png"),include_bytes!("../ui/tray-icons/grove-light/stop.png")],
-        _=>images(1,dark),
-    }
+// Embedded menu images, generated from the same StudioIcons set. Index = icon slot used by tray_menu.
+macro_rules! set { ($brand:literal, $d:literal) => { [
+    include_bytes!(concat!("../ui/tray-icons/", $brand, ".png")) as &[u8],
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/region.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/video.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/history.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/moon.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/settings.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/info.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/download.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/power.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/download.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/stop.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/pen.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/window.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/screen.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/screens.png")),
+] } }
+pub const COUNT: usize = 15;
+pub fn images(dark: bool) -> [&'static [u8]; COUNT] {
+    if dark { set!("brand-dark", "dark") } else { set!("brand-light", "light") }
 }
+/// Слот картинки для пункта меню.
+pub fn slot(id: u32) -> usize { match id { 15 => 11, 21 => 1, 22 => 12, 23 => 13, 24 => 14, n => n as usize } }
