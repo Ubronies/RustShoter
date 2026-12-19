@@ -11,6 +11,7 @@ mod editor_ui;
 mod flow;
 mod settings_ui;
 mod record_ui;
+mod scroll_ui;
 mod layered;
 mod draw_layer;
 mod highlight_ui;
@@ -69,8 +70,8 @@ fn main() {
     rustshoter::hotkeys::start(|a| { let _ = slint::invoke_from_event_loop(move || flow::on_action(a)); });
     let show_settings = settings_ui::setup(&settings);
     if first_run && rustshoter::winsys::snipping_prtscr_enabled() {
-        // PrtScr забирают «Ножницы» — сразу показать плашку на вкладке горячих клавиш
-        settings.set_page(1);
+        // PrtScr забирают «Ножницы» — сразу показать плашку над режимами снимка
+        settings.set_page(0);
         show_settings();
         flow::update(|_| {});
     } else if std::env::args().any(|a| a == install::ABOUT_ARG) {
@@ -82,7 +83,6 @@ fn main() {
     tray::set_silent(cur.silent);
     tray::install(move |cmd| { match cmd {
         TrayCmd::Settings => show_settings(),
-        TrayCmd::About => settings_ui::show_about(),
         // меню трея гаснет плавно — снимаем, когда его уже нет на экране
         TrayCmd::Shot(a) => later(a),
         TrayCmd::Video => later(Action::Record),

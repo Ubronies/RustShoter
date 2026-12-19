@@ -16,4 +16,5 @@ pub enum Tool {
 }
 pub mod model;
 mod render;
+pub use render::{draw, text_size};
 pub use model::{size_for, Doc, Pt, Shape};

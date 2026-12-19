@@ -5,14 +5,14 @@ use rustshoter::capture::Shot;
 use rustshoter::editor::{size_for, Doc, Pt, Shape, Tool};
 use rustshoter::output;
 use rustshoter::settings::Settings;
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Порядок кнопок на панели = порядок `Overlay.tool`.
 /// «Рука» в overlay.slint: не рисует, двигает рамку. Выбрана при каждом открытии редактора.
 const HAND: i32 = 9;
-const TOOLS: [Tool; 9] = [Tool::Arrow, Tool::Line, Tool::Pen, Tool::Marker, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Number, Tool::Blur];
+pub const TOOLS: [Tool; 9] = [Tool::Arrow, Tool::Line, Tool::Pen, Tool::Marker, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Number, Tool::Blur];
 
 struct Ed {
     shot: Shot,
@@ -21,20 +21,28 @@ struct Ed {
     doc: Doc,
     /// фигура, которую сейчас тянут мышью
     live: Option<Shape>,
+    /// выбранная «Рукой» пометка
+    sel: Option<usize>,
+    grab: Option<Grab>,
+    /// серия мелких правок одной пометки (стрелки, ползунок толщины) отменяется целиком
+    series: bool,
     settings: Settings,
     title: String,
     /// перерисовка уже запланирована: движения мыши между кадрами сливаются в одну
     pending: bool,
 }
 
+/// Что делают с выбранной пометкой, пока мышь нажата. Считаем от исходной фигуры: ошибки не копятся.
+struct Grab { from: Pt, orig: Shape, handle: Option<usize>, moved: bool }
+
 fn crop(shot: &Shot, r: &PxRect) -> RgbaImage {
     image::imageops::crop_imm(&shot.image, r.x as u32, r.y as u32, r.w as u32, r.h as u32).to_image()
 }
 
-fn rgb(c: slint::Color) -> u32 { (c.red() as u32) << 16 | (c.green() as u32) << 8 | c.blue() as u32 }
+pub fn rgb(c: slint::Color) -> u32 { (c.red() as u32) << 16 | (c.green() as u32) << 8 | c.blue() as u32 }
 
 /// Начатая фигура инструмента в точке `p` (координаты кропа).
-fn begin(tool: Tool, p: Pt, thickness: u8, color: u32, next_number: u32) -> Shape {
+pub fn begin(tool: Tool, p: Pt, thickness: u8, color: u32, next_number: u32) -> Shape {
     let w = size_for(tool, thickness);
     match tool {
         Tool::Arrow => Shape::Arrow { a: p, b: p, w, color },
@@ -50,17 +58,8 @@ fn begin(tool: Tool, p: Pt, thickness: u8, color: u32, next_number: u32) -> Shap
     }
 }
 
-/// Фигура тянется к точке `p`.
-fn extend(s: &mut Shape, p: Pt) {
-    match s {
-        Shape::Arrow { b, .. } | Shape::Line { b, .. } | Shape::Rect { b, .. } | Shape::Ellipse { b, .. } | Shape::Blur { b, .. } => *b = p,
-        Shape::Pen { pts, .. } | Shape::Marker { pts, .. } => pts.push(p),
-        Shape::Number { .. } | Shape::Text { .. } => {}
-    }
-}
-
 /// Случайный клик стрелкой/прямоугольником не оставляет точку-мусор.
-fn worth_keeping(s: &Shape) -> bool {
+pub fn worth_keeping(s: &Shape) -> bool {
     let far = |a: &Pt, b: &Pt| (a.x - b.x).abs() + (a.y - b.y).abs() >= 3.0;
     match s {
         Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Blur { a, b } => far(a, b),
@@ -69,15 +68,18 @@ fn worth_keeping(s: &Shape) -> bool {
 }
 
 fn show(ui: &Overlay, ed: &mut Ed) {
-    if let Some(s) = ed.live.take() {
-        ed.doc.push(s.clone());
-        let img = ed.doc.render();
-        ed.doc.undo();
-        ed.live = Some(s);
-        set_preview(ui, &img);
-    } else {
-        set_preview(ui, &ed.doc.render());
-    }
+    set_preview(ui, &ed.doc.render_with(ed.live.as_ref()));
+    let on_screen = |p: Pt| (p.x.round() as i32 + ed.rect.x, p.y.round() as i32 + ed.rect.y);
+    let sel = ed.sel.and_then(|i| ed.doc.shapes.get(i));
+    ui.set_shape_sel(sel.map(|s| {
+        let (lo, hi) = s.bounds();
+        let ((x, y), (x1, y1)) = (on_screen(lo), on_screen(hi));
+        PxRect { x, y, w: x1 - x, h: y1 - y }
+    }).unwrap_or_default());
+    ui.set_shape_handles(ModelRc::new(VecModel::from(sel.map(|s| s.handles()).unwrap_or_default().into_iter().map(|p| {
+        let (x, y) = on_screen(p);
+        PxRect { x, y, w: 0, h: 0 }
+    }).collect::<Vec<_>>())));
     ui.set_locked(!ed.doc.shapes.is_empty());
     ui.set_preview_at(ed.rect.clone());
     ui.set_next_number(ed.doc.next_number() as i32);
@@ -114,23 +116,71 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     ui.set_tool(HAND);
     ui.set_thickness(settings.thickness as i32);
     ui.set_ink(slint::Color::from_rgb_u8((settings.color >> 16) as u8, (settings.color >> 8) as u8, settings.color as u8));
-    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, settings: settings.clone(), title, pending: false }));
+    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, sel: None, grab: None, series: false, settings: settings.clone(), title, pending: false }));
 
     let w = ui.as_weak();
     let e = ed.clone();
     ui.on_draw_begin(move |x, y| {
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
         let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
+        ed.sel = None;
         let s = begin(TOOLS[ui.get_tool().clamp(0, 8) as usize], p, ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()), ed.doc.next_number());
         if matches!(s, Shape::Number { .. }) { ed.doc.push(s); } else { ed.live = Some(s); }
         show(&ui, &mut ed);
     });
     let (w, e) = (ui.as_weak(), ed.clone());
-    ui.on_draw_move(move |x, y| {
+    ui.on_grab_shape(move |x, y| {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return false };
+        let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
+        let near = |h: &Pt| (h.x - p.x).abs() <= 8.0 && (h.y - p.y).abs() <= 8.0;
+        let handle = ed.sel.and_then(|i| ed.doc.shapes.get(i)).and_then(|s| s.handles().iter().position(near));
+        if handle.is_none() { ed.sel = ed.doc.at(p); }
+        ed.series = false;
+        ed.grab = ed.sel.map(|i| Grab { from: p, orig: ed.doc.shapes[i].clone(), handle, moved: false });
+        show(&ui, &mut ed);
+        ed.sel.is_some()
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_deselect(move || {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        if ed.sel.take().is_some() { show(&ui, &mut ed); }
+    });
+    // правка выбранной пометки: 0 — цвет, 1 — толщина, 2 — сдвинуть на (dx, dy), 3 — удалить. false — ничего не выбрано
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_edit_shape(move |what, dx, dy| {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return false };
+        let Some(i) = ed.sel.filter(|i| *i < ed.doc.shapes.len()) else { return false };
+        if what == 3 {
+            ed.doc.remove(i);
+            (ed.sel, ed.series) = (None, false);
+        } else {
+            // цвет — отдельный шаг отмены, остальное идёт серией
+            if what == 0 || !ed.series { ed.doc.checkpoint(); }
+            ed.series = what != 0;
+            let s = &mut ed.doc.shapes[i];
+            match what {
+                0 => s.set_color(rgb(ui.get_ink())),
+                1 => s.set_thickness(ui.get_thickness().clamp(1, 20) as u8),
+                _ => s.translate(dx as f32, dy as f32),
+            }
+        }
+        show(&ui, &mut ed);
+        true
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_draw_move(move |x, y, shift| {
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
         let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
-        let Some(s) = ed.live.as_mut() else { return };
-        extend(s, p);
+        let ed_ = &mut *ed;
+        if let Some(s) = ed_.live.as_mut() { s.extend(p, shift); }
+        else if let (Some(g), Some(i)) = (ed_.grab.as_mut(), ed_.sel) {
+            // просто клик по пометке — не правка
+            if !g.moved && (p.x - g.from.x).abs() + (p.y - g.from.y).abs() < 2.0 { return; }
+            if !std::mem::replace(&mut g.moved, true) { ed_.doc.checkpoint(); }
+            let mut s = g.orig.clone();
+            match g.handle { Some(h) => s.drag_handle(h, p, shift), None => s.translate(p.x - g.from.x, p.y - g.from.y) }
+            ed_.doc.shapes[i] = s;
+        } else { return; }
         // кадр 4K рисуется ~15 мс, а игровая мышь шлёт до 1000 движений в секунду — рисуем раз за проход цикла
         if std::mem::replace(&mut ed.pending, true) { return; }
         let (w, e) = (ui.as_weak(), e.clone());
@@ -143,6 +193,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_draw_end(move || {
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        ed.grab = None;
         if let Some(s) = ed.live.take().filter(worth_keeping) { ed.doc.push(s); }
         show(&ui, &mut ed);
     });
@@ -156,6 +207,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_undo(move || {
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        (ed.sel, ed.series) = (None, false);
         if ed.doc.undo() { show(&ui, &mut ed); }
     });
     let (w, e) = (ui.as_weak(), ed.clone());
@@ -260,7 +312,7 @@ mod tests {
         let p = Pt { x: 5.0, y: 5.0 };
         assert!(!worth_keeping(&begin(Tool::Rect, p, 4, 0, 1)));
         let mut s = begin(Tool::Arrow, p, 4, 0, 1);
-        extend(&mut s, Pt { x: 30.0, y: 5.0 });
+        s.extend(Pt { x: 30.0, y: 5.0 }, false);
         assert!(worth_keeping(&s));
         // клик карандашом — точка остаётся
         assert!(worth_keeping(&begin(Tool::Pen, p, 4, 0, 1)));

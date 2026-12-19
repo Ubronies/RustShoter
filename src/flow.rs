@@ -63,6 +63,7 @@ pub fn on_action(a: Action) {
         Action::Monitor => overlay::Mode::Monitor,
         Action::Desktop => overlay::Mode::Desktop,
         Action::Record | Action::Pause | Action::Draw => return crate::record_ui::on_action(a),
+        Action::Scroll => return crate::scroll_ui::start(),
     };
     let s = settings();
     let mon = capture::monitor_under_cursor();
@@ -75,8 +76,9 @@ pub fn on_action(a: Action) {
     }
     let region = matches!(mode, overlay::Mode::Region);
     overlay::open(mode, &s, move |o| match o {
-        overlay::Outcome::Selected { shot, rect, title } => {
-            let s = settings();
+        overlay::Outcome::Selected { shot, rect, title, flip } => {
+            let mut s = settings();
+            s.always_editor ^= flip;
             if region && s.remember_area {
                 // монитор кадра — тот, что начинается в его начале
                 if let Some(m) = capture::monitors().into_iter().find(|m| (m.rect.left, m.rect.top) == shot.origin) {

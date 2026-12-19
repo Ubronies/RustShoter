@@ -7,12 +7,13 @@ use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Record — выделение под запись видео: как Region, но в меню только «Весь этот экран».
-pub enum Mode { Region, Monitor, Desktop, Window, Record }
+/// Record и Scroll — выделение под запись видео и под прокрутку: как Region, но в меню только «Весь этот экран».
+pub enum Mode { Region, Monitor, Desktop, Window, Record, Scroll }
 
 pub enum Outcome {
     /// `rect` — (x, y, w, h) в пикселях `shot`.
-    Selected { shot: Shot, rect: (u32, u32, u32, u32), title: String },
+    /// `flip` — выделяли с зажатым Ctrl: редактор наоборот (включён в настройках — не открывать, выключен — открыть).
+    Selected { shot: Shot, rect: (u32, u32, u32, u32), title: String, flip: bool },
     Cancelled,
 }
 
@@ -118,7 +119,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     // активное окно запоминаем до того, как оверлей сам станет активным
     let fg = capture::foreground_window_rect();
     let grabbed = match mode {
-        Mode::Region | Mode::Monitor | Mode::Record => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
+        Mode::Region | Mode::Monitor | Mode::Record | Mode::Scroll => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
         Mode::Desktop | Mode::Window => capture::grab_all(cursor).map(|s| (s, None)),
     };
     let (shot, mon) = match grabbed {
@@ -127,20 +128,21 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     };
     let (w, h) = (shot.image.width(), shot.image.height());
     match mode {
-        Mode::Monitor => return finish(&done, Outcome::Selected { rect: (0, 0, w, h), shot, title: String::new() }),
+        Mode::Monitor => return finish(&done, Outcome::Selected { rect: (0, 0, w, h), shot, title: String::new(), flip: false }),
         Mode::Window => {
             return match fg.as_ref().and_then(|(r, t)| to_local(*r, &shot).map(|rc| (rc, t.clone()))) {
-                Some((rect, title)) => finish(&done, Outcome::Selected { shot, rect, title }),
+                Some((rect, title)) => finish(&done, Outcome::Selected { shot, rect, title, flip: false }),
                 None => finish(&done, Outcome::Cancelled),
             };
         }
-        Mode::Region | Mode::Desktop | Mode::Record => {}
+        Mode::Region | Mode::Desktop | Mode::Record | Mode::Scroll => {}
     }
 
-
+    // область под запись и прокрутку не запоминаем и в редактор не отдаём
+    let area_only = matches!(mode, Mode::Record | Mode::Scroll);
     let ui = prepare(&shot);
-    ui.set_record_mode(matches!(mode, Mode::Record));
-    if settings.remember_area && !matches!(mode, Mode::Record) {
+    ui.set_record_mode(area_only);
+    if settings.remember_area && !area_only {
         let dev = mon.as_ref().map(|m| m.device.as_str()).unwrap_or("*");
         if let Some(a) = settings.last_area.as_ref().filter(|a| a.monitor == dev).and_then(|a| a.clamp_to(w, h)) {
             ui.set_sel(PxRect { x: a.x, y: a.y, w: a.w as i32, h: a.h as i32 });
@@ -151,9 +153,9 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     let shot = Rc::new(RefCell::new(Some(shot)));
     {
         let (done, shot) = (done.clone(), shot.clone());
-        ui.on_finished(move |r| {
+        ui.on_finished(move |r, flip| {
             let Some(s) = shot.borrow_mut().take() else { return };
-            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title: String::new() });
+            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title: String::new(), flip });
         });
     }
     {
@@ -166,7 +168,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
             let Some(s) = shot.borrow_mut().take() else { return };
             let full = (0, 0, s.image.width(), s.image.height());
             match i {
-                0 => finish(&done, Outcome::Selected { shot: s, rect: full, title: String::new() }),
+                0 => finish(&done, Outcome::Selected { shot: s, rect: full, title: String::new(), flip: false }),
                 1 => {
                     // done ещё не вызван — передаём его новому оверлею на все экраны. Не отсюда же:
                     // open_with переназначает on_menu, а Slint падает, если обработчик меняют, пока он работает
@@ -174,7 +176,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
                     slint::Timer::single_shot(std::time::Duration::ZERO, move || open_with(Mode::Desktop, &settings, done));
                 }
                 _ => match fg.as_ref().and_then(|(r, t)| to_local(*r, &s).map(|rc| (rc, t.clone()))) {
-                    Some((rect, title)) => finish(&done, Outcome::Selected { shot: s, rect, title }),
+                    Some((rect, title)) => finish(&done, Outcome::Selected { shot: s, rect, title, flip: false }),
                     None => { close(); finish(&done, Outcome::Cancelled); }
                 },
             }
@@ -208,6 +210,7 @@ pub fn prepare(shot: &Shot) -> Overlay {
 
 /// Показать подготовленный оверлей без анимации.
 pub fn reveal(ui: &Overlay) {
+    rustshoter::winsys::close_start();
     if let Err(e) = ui.show() { crate::tray::toast("RustShoter", &format!("Оверлей не открылся: {e}")); }
     no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
     let hwnd = hwnd_of(ui.window());
@@ -266,6 +269,49 @@ mod tests {
         for p in [210.0, 220.0, 230.0] { w.dispatch_event(WindowEvent::PointerMoved { position: at(p, p) }); }
         w.dispatch_event(WindowEvent::PointerReleased { position: at(230.0, 230.0), button: PointerEventButton::Left });
         assert_eq!(ui.get_sel(), PxRect { x: 100, y: 100, w: 130, h: 130 });
+    }
+    #[test]
+    fn arrows_nudge_frame_and_shift_draws_square() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        ui.show().unwrap();
+        let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let g = got.clone();
+        ui.on_finished(move |r, flip| g.borrow_mut().push((r, flip)));
+        let w = ui.window();
+        w.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let press = |k: Key| w.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        let release = |k: Key| w.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        let tap = |k: Key| { press(k); release(k) };
+        ui.set_sel(PxRect { x: 100, y: 100, w: 100, h: 50 });
+        ui.set_has_sel(true);
+        ui.set_done(true);
+        ui.set_editing(true);
+        tap(Key::RightArrow);
+        tap(Key::UpArrow);
+        assert_eq!(ui.get_sel(), PxRect { x: 101, y: 99, w: 100, h: 50 });
+        press(Key::Shift);
+        tap(Key::LeftArrow);
+        tap(Key::DownArrow);
+        release(Key::Shift);
+        assert_eq!(ui.get_sel(), PxRect { x: 101, y: 99, w: 99, h: 51 });
+
+        // новая рамка с Shift — квадрат по большей стороне
+        ui.set_editing(false);
+        ui.set_done(false);
+        ui.set_has_sel(false);
+        press(Key::Shift);
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(50.0, 50.0), button: PointerEventButton::Left });
+        for p in [60.0, 90.0, 120.0] { w.dispatch_event(WindowEvent::PointerMoved { position: at(p, 70.0) }); }
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(120.0, 70.0), button: PointerEventButton::Left });
+        release(Key::Shift);
+        let (r, flip) = got.borrow().last().cloned().expect("рамка не закончена");
+        assert_eq!((r.w, r.h, flip), (71, 71, false));
     }
     #[test]
     fn hand_moves_whole_frame_from_center() {

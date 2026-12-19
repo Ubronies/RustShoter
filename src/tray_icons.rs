@@ -15,10 +15,11 @@ macro_rules! set { ($brand:literal, $d:literal) => { [
     include_bytes!(concat!("../ui/tray-icons/", $d, "/window.png")),
     include_bytes!(concat!("../ui/tray-icons/", $d, "/screen.png")),
     include_bytes!(concat!("../ui/tray-icons/", $d, "/screens.png")),
+    include_bytes!(concat!("../ui/tray-icons/", $d, "/scroll.png")),
 ] } }
-pub const COUNT: usize = 15;
+pub const COUNT: usize = 16;
 pub fn images(dark: bool) -> [&'static [u8]; COUNT] {
     if dark { set!("brand-dark", "dark") } else { set!("brand-light", "light") }
 }
 /// Слот картинки для пункта меню.
-pub fn slot(id: u32) -> usize { match id { 15 => 11, 21 => 1, 22 => 12, 23 => 13, 24 => 14, n => n as usize } }
+pub fn slot(id: u32) -> usize { match id { 15 => 11, 16 => 15, 21 => 1, 22 => 12, 23 => 13, 24 => 14, n => n as usize } }

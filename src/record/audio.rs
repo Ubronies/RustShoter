@@ -3,6 +3,7 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 use windows::core::{HSTRING, PCWSTR};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 
 pub const RATE: u32 = 48_000;
 
@@ -106,8 +107,49 @@ impl Drop for Source {
     }
 }
 
+/// Уровни микрофона и системного звука до начала записи: видно, что звук идёт.
+pub struct Meter { stop: Arc<AtomicBool>, levels: Arc<Mutex<(f32, f32)>> }
+
+impl Meter {
+    /// None — источник выключен; не открылся — его уровень просто останется нулём (об ошибке скажет запись).
+    pub fn start(mic: Option<String>, sys: Option<String>) -> Meter {
+        let m = Meter { stop: Arc::default(), levels: Arc::default() };
+        let (stop, levels) = (m.stop.clone(), m.levels.clone());
+        std::thread::spawn(move || {
+            let mut src = [(mic, false), (sys, true)].map(|(id, loopback)| id.and_then(|id| Source::start(&id, loopback).ok()));
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let l = src.each_mut().map(|s| { let mut b = Vec::new(); if let Some(s) = s { s.read(&mut b); } super::mix::level(&b) });
+                *levels.lock().unwrap() = (l[0], l[1]);
+            }
+        });
+        m
+    }
+    pub fn levels(&self) -> (f32, f32) { *self.levels.lock().unwrap() }
+}
+
+impl Drop for Meter { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
+
 #[cfg(test)]
 mod tests {
+    /// Системный звук Windows должен сдвинуть уровень системного звука: `cargo test --lib -- --ignored meter_hears_system_sound --nocapture`.
+    #[test]
+    #[ignore]
+    fn meter_hears_system_sound() {
+        let m = super::Meter::start(Some(String::new()), Some(String::new()));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let mut ding = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "[Media.SoundPlayer]::new($env:windir + '\\Media\\ding.wav').PlaySync()"]).spawn().unwrap();
+        let mut top = (0f32, 0f32);
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let l = m.levels();
+            top = (top.0.max(l.0), top.1.max(l.1));
+        }
+        let _ = ding.wait();
+        println!("микрофон {}, система {}", top.0, top.1);
+        assert!(top.1 > 0.01, "уровень системного звука не сдвинулся: {top:?}");
+    }
+
     /// Список устройств зовут из потока интерфейса: он не должен становиться MTA, иначе winit не создаст окно.
     #[test]
     fn devices_leave_caller_apartment_alone() {

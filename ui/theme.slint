@@ -45,12 +45,13 @@ export global Theme {
     out property <color> cool: dark ? #7dd3fc : #0284c7;
     out property <color> warm: dark ? #fb7185 : #dc2626;
 
-    out property <color> rail: transparent; // меню слева — на той же подложке, как в Параметрах Windows
+    // мини-экраны в настройках: стол, монитор, окно на нём
+    out property <color> scene: dark ? #1f2a33 : #8fa3b5;
+    out property <color> scene-screen: dark ? #34424f : #c9d6e2;
+    out property <color> scene-window: dark ? #5a6b7a : #f7f9fb;
     out property <color> violet: dark ? #c2b5ff : #6e48bd;
     out property <color> mint: dark ? #6ccb5f : #0f7b0f;
     out property <color> coral: dark ? #ffad99 : #a94830;
-    out property <color> banner-from: dark ? #1f4a6bcc : #d6ebfb;
-    out property <color> banner-to: dark ? #1f4a6b55 : #eaf4fd;
 
     // type (Segoe UI Variable, the Windows 11 font) and icons (Segoe Fluent Icons);
     // Windows 10 has neither: Segoe UI and Segoe MDL2 Assets (same codepoints for every glyph we use)

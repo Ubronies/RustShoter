@@ -2,6 +2,7 @@
 use crate::{flow, layered::Layered, overlay, tray, RecordPanel, Theme};
 use rustshoter::capture::{self, MonitorInfo, Rect};
 use rustshoter::hotkeys::Action;
+use rustshoter::record::audio::Meter;
 use rustshoter::record::engine::Recording;
 use rustshoter::record::state::{next, Effect, RecState};
 use rustshoter::settings::Settings;
@@ -12,6 +13,8 @@ use std::time::Duration;
 
 /// Размер панели в логических px — как в `record.slint`.
 const PANEL: (f32, f32) = (336.0, 56.0);
+/// Панель рисования без записи (`draw-only`).
+const DRAW_PANEL: (f32, f32) = (384.0, 56.0);
 /// Говорит в заглушённый микрофон дольше этого (тиков по 500 мс) — предупредить.
 const LOUD_TICKS: u32 = 2;
 
@@ -29,17 +32,73 @@ struct Session {
     loud: u32,
     _highlight: Option<crate::highlight_ui::Highlight>,
     _camera: Option<crate::camera_ui::Bubble>,
+    /// уровни звука до начала записи
+    meter: Option<Meter>,
+    /// обновляет полоски уровней
+    levels: slint::Timer,
+    /// панель спрятана от захвата (стоит внутри области)
+    hidden: bool,
 }
 
 thread_local! {
     static S: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// панель рисования на экране без записи
+    static SCREEN: RefCell<Option<RecordPanel>> = const { RefCell::new(None) };
     static SELECTING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn add_note(ses: &mut Session, text: &str) {
     if !ses.note.is_empty() { ses.note.push('\n'); }
     ses.note += text;
-    ses.panel.set_message(ses.note.as_str().into());
+    say(ses, &ses.note.clone());
+}
+
+/// Высота панели — как `height` в record.slint.
+fn panel_height(message: bool, drawing: bool) -> f32 { PANEL.1 + if message { 40.0 } else { 0.0 } + if drawing { 42.0 } else { 0.0 } }
+
+/// Поменять сообщение или строку рисования. Панель растёт вниз: не даём ей уйти за экран и залезть в кадр.
+fn grow(s: &mut Session, message: &str, drawing: bool) {
+    let p = &s.panel;
+    let k = p.window().scale_factor();
+    let size = |h: f32| ((PANEL.0 * k) as i32, (h * k) as i32);
+    let (old, new) = (size(panel_height(!p.get_message().is_empty(), p.get_drawing())), size(panel_height(!message.is_empty(), drawing)));
+    p.set_message(message.into());
+    p.set_drawing(drawing);
+    if new.1 <= old.1 { return; }
+    let (m, pos) = (s.mon.rect, p.window().position());
+    let area = Rect {
+        left: m.left + s.area.0 as i32, top: m.top + s.area.1 as i32,
+        right: m.left + (s.area.0 + s.area.2) as i32, bottom: m.top + (s.area.1 + s.area.3) as i32,
+    };
+    let mut y = pos.y.min(m.bottom - new.1);
+    if !s.hidden && !inside(area, (pos.x, pos.y), old) && inside(area, (pos.x, y), new) {
+        if area.top - 12 - new.1 >= m.top { y = area.top - 12 - new.1; } else { hide_from_capture(s); }
+    }
+    s.panel.window().set_position(PhysicalPosition::new(pos.x, y));
+}
+
+fn hide_from_capture(s: &mut Session) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    s.hidden = true;
+    // SAFETY: окно панели живо, пока жива сессия
+    unsafe { SetWindowDisplayAffinity(overlay::hwnd_of(s.panel.window()) as _, WDA_EXCLUDEFROMCAPTURE) };
+}
+
+fn say(s: &mut Session, text: &str) {
+    let drawing = s.panel.get_drawing();
+    if s.panel.get_message() != text { grow(s, text, drawing); }
+}
+
+/// Полоски уровней: до записи — от `Meter`, во время — от движка.
+fn show_levels() {
+    S.with(|c| {
+        let c = c.borrow();
+        let Some(s) = c.as_ref() else { return };
+        let (mic, sys) = match (&s.rec, &s.meter) { (Some(r), _) => (r.mic_level(), r.sys_level()), (None, Some(m)) => m.levels(), _ => (0.0, 0.0) };
+        // тихая речь — около 0.05: корень растягивает низ шкалы
+        s.panel.set_mic_level(mic.min(1.0).sqrt());
+        s.panel.set_sys_level(sys.min(1.0).sqrt());
+    });
 }
 
 /// Камера не открылась уже после старта записи (она открывается в фоне).
@@ -55,6 +114,7 @@ fn state() -> RecState {
 /// Хоткей или кнопка, относящиеся к видео.
 pub fn on_action(a: Action) {
     rustshoter::log::line(&format!("{a:?}"));
+    if a == Action::Draw && matches!(state(), RecState::Idle) { return toggle_screen_draw(); }
     match next(state(), a) {
         Effect::OpenSelect => { end_session(); select() }
         Effect::Stop => stop(),
@@ -67,6 +127,7 @@ pub fn on_action(a: Action) {
 
 fn select() {
     if overlay::is_open() { return; }
+    screen_draw_off();
     SELECTING.with(|c| c.set(true));
     overlay::open(overlay::Mode::Record, &flow::settings(), |o| {
         SELECTING.with(|c| c.set(false));
@@ -80,7 +141,7 @@ fn select() {
 }
 
 /// Панель под областью, если влезает; иначе над ней; иначе внутри у нижнего края. Целиком на мониторе.
-fn panel_pos(area: Rect, size: (i32, i32), mon: Rect) -> (i32, i32) {
+pub fn panel_pos(area: Rect, size: (i32, i32), mon: Rect) -> (i32, i32) {
     let gap = 12;
     let y = if area.bottom + gap + size.1 <= mon.bottom { area.bottom + gap }
         else if area.top - gap - size.1 >= mon.top { area.top - gap - size.1 }
@@ -90,12 +151,12 @@ fn panel_pos(area: Rect, size: (i32, i32), mon: Rect) -> (i32, i32) {
 
 /// Панель залезает в записываемую область (запись на весь экран)? Только тогда её прячем от захвата:
 /// спрятанное окно не видно и через Parsec/AnyDesk/RDP, а вне области оно в видео и так не попадёт.
-fn inside(area: Rect, (x, y): (i32, i32), (w, h): (i32, i32)) -> bool {
+pub fn inside(area: Rect, (x, y): (i32, i32), (w, h): (i32, i32)) -> bool {
     x < area.right && x + w > area.left && y < area.bottom && y + h > area.top
 }
 
 /// Пунктирная красная рамка вокруг области (снаружи, 3 px) — в кадр не входит, поэтому от захвата не прячем.
-fn frame(mon: &MonitorInfo, a: (u32, u32, u32, u32)) -> Option<Layered> {
+pub fn frame(mon: &MonitorInfo, a: (u32, u32, u32, u32)) -> Option<Layered> {
     use tiny_skia::*;
     let pad = 3.0;
     let (w, h) = (a.2 as f32 + 2.0 * pad, a.3 as f32 + 2.0 * pad);
@@ -110,6 +171,67 @@ fn frame(mon: &MonitorInfo, a: (u32, u32, u32, u32)) -> Option<Layered> {
     Some(l)
 }
 
+/// Панель с темой, рисованием и перетаскиванием; место берёт из `overlay::place_next`.
+fn new_panel(s: &Settings) -> Option<RecordPanel> {
+    let Ok(panel) = RecordPanel::new() else { tray::toast("RustShoter", "Панель записи не открылась"); return None };
+    panel.global::<Theme>().set_dark(crate::settings_ui::ui_dark());
+    panel.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
+    panel.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
+    panel.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
+    panel.set_draw_ink(slint::Color::from_rgb_u8((s.color >> 16) as u8, (s.color >> 8) as u8, s.color as u8));
+    panel.set_draw_fade(s.draw_fade as i32);
+    let w = panel.as_weak();
+    panel.on_draw_changed(move || if let Some(p) = w.upgrade() { draw_changed(&p) });
+    let w = panel.as_weak();
+    panel.on_drag(move |dx, dy| {
+        let Some(p) = w.upgrade() else { return };
+        let k = p.window().scale_factor();
+        let pos = p.window().position();
+        p.window().set_position(PhysicalPosition::new(pos.x + (dx * k) as i32, pos.y + (dy * k) as i32));
+    });
+    Some(panel)
+}
+
+/// Рисование на экране без записи: слой на монитор под курсором и панель инструментов внизу.
+/// Повторный вызов (или крестик) всё стирает.
+fn toggle_screen_draw() {
+    if screen_draw_off() { return; }
+    let s = flow::settings();
+    let m = capture::monitor_under_cursor();
+    let (w, h) = ((DRAW_PANEL.0 * m.scale) as i32, (DRAW_PANEL.1 * m.scale) as i32);
+    overlay::place_next((m.rect.left + m.rect.right - w) / 2, m.rect.bottom - h - (60.0 * m.scale) as i32, w as u32, h as u32);
+    let Some(panel) = new_panel(&s) else { return };
+    panel.set_draw_only(true);
+    panel.on_cancel(|| { screen_draw_off(); });
+    crate::draw_layer::show(m.rect.left, m.rect.top, m.rect.width() as u32, m.rect.height() as u32, (s.color, s.thickness), panel.get_draw_tool(), s.draw_fade);
+    let _ = panel.show();
+    let w = panel.as_weak();
+    SCREEN.with(|c| *c.borrow_mut() = Some(panel));
+    // окно winit появляется на следующем проходе цикла
+    slint::Timer::single_shot(Duration::from_millis(60), move || if let Some(p) = w.upgrade() { dress(&p); raise(&p); });
+}
+
+/// true — рисование было включено.
+fn screen_draw_off() -> bool {
+    let Some(p) = SCREEN.with(|c| c.borrow_mut().take()) else { return false };
+    crate::draw_layer::hide();
+    let _ = p.hide();
+    true
+}
+
+/// Скруглить окно (Windows 11; на 10 не действует).
+fn dress(p: &RecordPanel) {
+    // SAFETY: своё окно; DWMWA_WINDOW_CORNER_PREFERENCE = 33, 2 — скруглить
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(overlay::hwnd_of(p.window()) as _, 33, (&2i32 as *const i32).cast(), 4) };
+}
+
+/// Слой рисования появляется выше панели и закрыл бы её от мыши.
+fn raise(p: &RecordPanel) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    // SAFETY: своё окно
+    unsafe { SetWindowPos(overlay::hwnd_of(p.window()) as _, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
 fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     let s = flow::settings();
     let k = mon.scale;
@@ -121,40 +243,28 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     let (x, y) = panel_pos(ar, size, mon.rect);
     let hide = inside(ar, (x, y), size);
     overlay::place_next(x, y, size.0 as u32, size.1 as u32);
-    let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShoter", "Панель записи не открылась") };
-    panel.global::<Theme>().set_dark(crate::settings_ui::ui_dark());
-    panel.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
-    panel.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
-    panel.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
+    let Some(panel) = new_panel(&s) else { return };
     panel.set_has_mic(s.mic.is_some());
+    panel.set_has_sys(s.system_audio.is_some());
     panel.on_begin(start_recording);
     panel.on_cancel(cancel);
     panel.on_stop(stop);
     panel.on_toggle_pause(|| on_action(Action::Pause));
     panel.on_toggle_mute(toggle_mute);
     panel.on_toggle_draw(toggle_draw);
-    let w = panel.as_weak();
-    panel.on_drag(move |dx, dy| {
-        let Some(p) = w.upgrade() else { return };
-        let k = p.window().scale_factor();
-        let pos = p.window().position();
-        p.window().set_position(PhysicalPosition::new(pos.x + (dx * k) as i32, pos.y + (dy * k) as i32));
-    });
     let _ = panel.show();
     let frame = frame(&mon, area);
     S.with(|c| *c.borrow_mut() = Some(Session {
         state: RecState::Ready, mon, area, rec: None, panel, _frame: frame,
         timer: slint::Timer::default(), note: String::new(), loud: 0, _highlight: None, _camera: None,
+        meter: (!s.record_immediately).then(|| Meter::start(s.mic.clone(), s.system_audio.clone())), levels: slint::Timer::default(), hidden: false,
     }));
+    S.with(|c| if let Some(s) = c.borrow().as_ref() { s.levels.start(slint::TimerMode::Repeated, Duration::from_millis(80), show_levels); });
     // окно winit появляется на следующем проходе цикла: тогда прячем его от захвата и только потом пишем
     slint::Timer::single_shot(Duration::from_millis(60), move || {
-        let immediately = S.with(|c| c.borrow().as_ref().map(|s| {
-            let h = overlay::hwnd_of(s.panel.window());
-            // SAFETY: окно панели живо, пока жива сессия; DWMWA_WINDOW_CORNER_PREFERENCE = 33, 2 — скруглить (Windows 11, на 10 не действует)
-            unsafe {
-                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h as _, 33, (&2i32 as *const i32).cast(), 4);
-                if hide { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE); }
-            }
+        let immediately = S.with(|c| c.borrow_mut().as_mut().map(|s| {
+            dress(&s.panel);
+            if hide { hide_from_capture(s); }
             true
         }));
         if immediately == Some(true) && s.record_immediately { start_recording(); }
@@ -180,9 +290,10 @@ fn start_recording() {
         let mut c = c.borrow_mut();
         let ses = c.as_mut()?;
         if ses.rec.is_some() { return None; }
+        ses.meter = None;
         Some(Recording::start(&ses.mon, ses.area, &s, video_path(&s)).map(|r| {
             ses.note = r.warnings.join("\n");
-            ses.panel.set_message(ses.note.as_str().into());
+            say(ses, &ses.note.clone());
             ses.rec = Some(r);
             ses.state = RecState::Recording;
             ses._highlight = crate::highlight_ui::start(s.highlight_cursor, s.highlight_clicks);
@@ -216,8 +327,8 @@ fn tick() {
         s.panel.set_time(fmt_time(r.elapsed()).into());
         let loud = warn && s.panel.get_muted() && !r.paused() && r.mic_level() > 0.1;
         s.loud = if loud { s.loud + 1 } else { 0 };
-        let msg = if s.loud >= LOUD_TICKS { "Вы говорите, а микрофон выключен" } else { s.note.as_str() };
-        if s.panel.get_message() != msg { s.panel.set_message(msg.into()); }
+        let msg = if s.loud >= LOUD_TICKS { "Вы говорите, а микрофон выключен".to_string() } else { s.note.clone() };
+        say(s, &msg);
         None
     });
     if failed.is_some() { stop(); }
@@ -229,6 +340,7 @@ fn end_session() -> Option<Recording> {
     tray::set_recording(false);
     let mut s = S.with(|c| c.borrow_mut().take())?;
     s.timer.stop();
+    s.levels.stop();
     let _ = s.panel.hide();
     s.rec.take()
 }
@@ -284,7 +396,14 @@ fn toggle_mute() {
     });
 }
 
-/// Рисование поверх области: окно-слой попадает в запись; выключение стирает штрихи.
+/// На панели выбрали инструмент, цвет или время исчезновения.
+fn draw_changed(p: &RecordPanel) {
+    let (tool, ink, fade) = (p.get_draw_tool(), p.get_draw_ink(), p.get_draw_fade() as u8);
+    crate::draw_layer::set(tool, crate::editor_ui::rgb(ink), fade);
+    if flow::settings().draw_fade != fade { flow::update(|s| s.draw_fade = fade); }
+}
+
+/// Рисование поверх области: окно-слой попадает в запись; выключение стирает нарисованное.
 fn toggle_draw() {
     if crate::draw_layer::is_on() {
         crate::draw_layer::hide();
@@ -294,15 +413,48 @@ fn toggle_draw() {
             let c = c.borrow();
             let Some(s) = c.as_ref() else { return };
             let (x, y) = (s.mon.rect.left + s.area.0 as i32, s.mon.rect.top + s.area.1 as i32);
-            crate::draw_layer::show(x, y, s.area.2, s.area.3, st.color, st.thickness);
+            crate::draw_layer::show(x, y, s.area.2, s.area.3, (crate::editor_ui::rgb(s.panel.get_draw_ink()), st.thickness), s.panel.get_draw_tool(), st.draw_fade);
+            raise(&s.panel);
         });
     }
     let on = crate::draw_layer::is_on();
-    S.with(|c| if let Some(s) = c.borrow().as_ref() { s.panel.set_drawing(on) });
+    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() { let m = s.panel.get_message(); grow(s, &m, on) });
 }
 
 #[cfg(test)]
 mod tests {
+    /// Панель рисования без записи на живом экране: `cargo test --bin rustshoter -- --ignored screen_draw_live` → %TEMP%\\rustshoter-shots\\screen-draw.png.
+    #[test]
+    #[ignore]
+    fn screen_draw_live() {
+        use super::*;
+        use slint::winit_030::winit::platform::windows::EventLoopBuilderExtWindows;
+        let mut b = slint::winit_030::winit::event_loop::EventLoop::with_user_event();
+        b.with_any_thread(true);
+        slint::BackendSelector::new().with_winit_window_attributes_hook(overlay::window_attributes).with_winit_event_loop_builder(b).renderer_name("software".into()).select().unwrap();
+        let after = |ms, f: fn()| slint::Timer::single_shot(Duration::from_millis(ms), f);
+        after(100, toggle_screen_draw);
+        after(1000, || {
+            let m = capture::monitor_under_cursor();
+            let dir = std::env::temp_dir().join("rustshoter-shots");
+            std::fs::create_dir_all(&dir).unwrap();
+            capture::grab_rect(&m, m.rect).unwrap().save(dir.join("screen-draw.png")).unwrap();
+            let p = SCREEN.with(|c| c.borrow().as_ref().map(|p| overlay::hwnd_of(p.window()) as isize)).expect("панели нет");
+            // панель, а не слой рисования, должна ловить мышь в своём прямоугольнике
+            // SAFETY: свои окна
+            let hit = unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WindowFromPoint};
+                let mut r = std::mem::zeroed();
+                GetWindowRect(p as _, &mut r);
+                WindowFromPoint(windows_sys::Win32::Foundation::POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }) as isize
+            };
+            assert_eq!(hit, p, "панель под слоем рисования");
+            toggle_screen_draw();
+            assert!(!crate::draw_layer::is_on() && SCREEN.with(|c| c.borrow().is_none()));
+        });
+        after(1300, || { let _ = slint::quit_event_loop(); });
+        slint::run_event_loop_until_quit().unwrap();
+    }
     use super::*;
 
     #[test]

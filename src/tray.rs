@@ -241,8 +241,9 @@ unsafe fn menu(h: HWND) {
         unsafe { GetCursorPos(&mut anchor); }
         let state = themed_menu::State { dark: crate::settings_ui::ui_dark(),
             silent: SILENT.with(Cell::get), recording: RECORDING.with(Cell::get), can_install: CAN_INSTALL.with(Cell::get) };
+        let keys = crate::settings_ui::hotkey_list(&crate::flow::settings().hotkeys);
         // SAFETY: owner belongs to this UI thread; existing commands are dispatched after dismissal.
-        if let Ok(command) = unsafe { themed_menu::show(windows::Win32::Foundation::HWND(h), windows::Win32::Foundation::POINT { x: anchor.x, y: anchor.y }, state, env!("CARGO_PKG_VERSION"), UPDATE.with(|u| u.borrow().clone())) } {
+        if let Ok(command) = unsafe { themed_menu::show(windows::Win32::Foundation::HWND(h), windows::Win32::Foundation::POINT { x: anchor.x, y: anchor.y }, state, keys, UPDATE.with(|u| u.borrow().clone())) } {
             if let Some(command) = command { send(command); }
             return;
         }
@@ -250,19 +251,22 @@ unsafe fn menu(h: HWND) {
     }
     unsafe {
         let m = CreatePopupMenu();
-        for &(id, text, cmd) in MENU {
+        let keys = crate::settings_ui::hotkey_list(&crate::flow::settings().hotkeys);
+        // после таба — сочетание справа
+        let with_key = |text: &str, key: Option<usize>| match key.map(|k| &keys[k]) { Some(k) if !k.is_empty() => format!("{text}\t{k}"), _ => text.to_string() };
+        for &(id, text, cmd, key) in MENU {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
             if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
             let update = UPDATE.with(|u| u.borrow().clone());
             if cmd == Some(TrayCmd::Update) && update.is_none() { continue; }
             let checked = cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
             // во время записи тот же пункт её останавливает — и называется так
-            let t = wide(&if cmd == Some(TrayCmd::Video) && RECORDING.with(Cell::get) { "Остановить запись\tCtrl+Shift+PrtScr".to_string() }
-                else if let (Some(TrayCmd::Update), Some(v)) = (cmd, &update) { format!("Доступна версия {v}") } else { text.to_string() });
+            let t = wide(&if cmd == Some(TrayCmd::Video) && RECORDING.with(Cell::get) { with_key("Остановить запись", key) }
+                else if let (Some(TrayCmd::Update), Some(v)) = (cmd, &update) { format!("Доступна версия {v}") } else { with_key(text, key) });
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
-            if id == 1 {
+            if id == commands::TILES {
                 let sub = CreatePopupMenu();
-                for &(mid, mtext, _) in MODES { let mt = wide(mtext); AppendMenuW(sub, MF_STRING, mid, mt.as_ptr()); }
+                for &(mid, mtext, _, mkey) in MODES { let mt = wide(&with_key(mtext, mkey)); AppendMenuW(sub, MF_STRING, mid, mt.as_ptr()); }
                 let st = wide("Режим скриншота");
                 AppendMenuW(m, MF_POPUP, sub as usize, st.as_ptr());
             }

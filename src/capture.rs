@@ -255,6 +255,17 @@ fn grab_gdi(r: Rect) -> Option<RgbaImage> {
     }
 }
 
+/// Прямоугольник монитора, без курсора: при прокрутке кадры идут один за другим, а DXGI на неподвижном экране ждёт.
+pub fn grab_rect(m: &MonitorInfo, r: Rect) -> Result<RgbaImage, String> {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    // SAFETY: COM-вызов над живым объектом
+    let hdr = adapter_of(hmon_of(m)).and_then(|(_, o, _)| unsafe { o.GetDesc1() }).is_ok_and(|d| d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+    if !hdr { return grab_gdi(r).ok_or_else(|| "экран не снялся".into()); }
+    // у GDI на HDR-мониторе цвета блёклые
+    let s = grab_monitor(m, false)?;
+    Ok(image::imageops::crop_imm(&s.image, (r.left - m.rect.left) as u32, (r.top - m.rect.top) as u32, r.width() as u32, r.height() as u32).to_image())
+}
+
 /// Кадр DXGI в положении панели → как его видит пользователь (монитор повёрнут на `turns` четвертей по часовой).
 fn turn(img: RgbaImage, turns: u8) -> RgbaImage {
     use image::imageops::{rotate90, rotate180, rotate270};

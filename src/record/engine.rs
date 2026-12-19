@@ -47,6 +47,7 @@ struct Inner {
     audio_sent: u64,
     mic_muted: bool,
     mic_level: f32,
+    sys_level: f32,
     error: Option<String>,
 }
 
@@ -167,7 +168,7 @@ impl Recording {
         .map_err(|e| format!("кодировщик: {e}"))?;
         let inner = Arc::new(Mutex::new(Inner {
             enc: Some(enc), clock: Clock::new(0), t0: Instant::now(), last: None,
-            audio_sent: 0, mic_muted: false, mic_level: 0.0, error: None,
+            audio_sent: 0, mic_muted: false, mic_level: 0.0, sys_level: 0.0, error: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut warnings = Vec::new();
@@ -222,6 +223,7 @@ impl Recording {
     pub fn paused(&self) -> bool { self.inner.lock().unwrap().clock.paused() }
     pub fn set_mic_muted(&self, m: bool) { self.inner.lock().unwrap().mic_muted = m; }
     pub fn mic_level(&self) -> f32 { self.inner.lock().unwrap().mic_level }
+    pub fn sys_level(&self) -> f32 { self.inner.lock().unwrap().sys_level }
     /// Записанное время без пауз.
     pub fn elapsed(&self) -> Duration {
         let i = self.inner.lock().unwrap();
@@ -286,7 +288,7 @@ fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Op
         let n = sync::frames_due(i.audio_sent, i.clock.active(i.now()), audio::RATE);
         if n == 0 { continue; }
         let (a, b) = (mix::take(&mut qm, n), mix::take(&mut qs, n));
-        i.mic_level = mix::level(&a);
+        (i.mic_level, i.sys_level) = (mix::level(&a), mix::level(&b));
         let pcm: Vec<u8> = mix::mix(Some(&a), Some(&b), i.mic_muted, n).iter().flat_map(|v| v.to_le_bytes()).collect();
         i.audio_sent += n as u64;
         let r = i.enc.as_mut().map(|e| e.send_audio_buffer(&pcm, 0));

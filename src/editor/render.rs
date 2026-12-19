@@ -7,10 +7,13 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, S
 
 impl Doc {
     /// База + все фигуры по порядку. База не меняется.
-    pub fn render(&self) -> RgbaImage {
+    pub fn render(&self) -> RgbaImage { self.render_with(None) }
+
+    /// То же и ещё фигура, которую сейчас тянут мышью.
+    pub fn render_with(&self, live: Option<&Shape>) -> RgbaImage {
         let (w, h) = self.base.dimensions();
         let mut pm = to_pixmap(&self.base);
-        for s in &self.shapes { draw(&mut pm, s); }
+        for s in self.shapes.iter().chain(live) { draw(&mut pm, s); }
         RgbaImage::from_raw(w, h, pm.take_demultiplied()).expect("размер совпадает")
     }
 }
@@ -49,7 +52,8 @@ fn polyline(pts: &[Pt]) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-fn draw(pm: &mut Pixmap, s: &Shape) {
+/// Нарисовать фигуру поверх картинки.
+pub fn draw(pm: &mut Pixmap, s: &Shape) {
     let id = Transform::identity();
     match s {
         Shape::Line { a, b, w, color } => {
@@ -159,6 +163,14 @@ fn bold() -> &'static FontArc {
 /// Строка глифов от (x, baseline): покрытие глифа смешиваем с пикселями вручную.
 /// `size` — кегль (em), как font-size в Slint; ab_glyph же считает PxScale высотой строки.
 fn em(f: &FontArc, size: f32) -> PxScale { f.pt_to_px_scale(size).unwrap_or(PxScale::from(size)) }
+
+/// Ширина и высота текста в пикселях — как его нарисует `draw`.
+pub fn text_size(text: &str, size: f32) -> (f32, f32) {
+    let f = font();
+    let sf = f.as_scaled(em(f, size));
+    let w = text.lines().map(|l| l.chars().map(|c| sf.h_advance(f.glyph_id(c))).sum::<f32>()).fold(0.0, f32::max);
+    (w, (sf.height() + sf.line_gap()) * text.lines().count().max(1) as f32)
+}
 
 /// Рамка глифов строки с базовой линией в (0, 0).
 fn ink_bounds(f: &FontArc, text: &str, size: f32) -> Option<ab_glyph::Rect> {

@@ -21,6 +21,26 @@ component RecButton inherits Rectangle {
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// Уровень звука: полоска растёт, пока источник звучит.
+component Level inherits Rectangle {
+    in property <float> value;
+    in property <string> label;
+    accessible-role: progress-indicator; accessible-label: label; accessible-value: round(value * 100) + "%";
+    background: Theme.track;
+    border-radius: 2px;
+    clip: true;
+    Rectangle { x: 0; width: parent.width * clamp(root.value, 0, 1); border-radius: 2px; background: root.value > 0.95 ? Theme.red : Theme.accent; }
+}
+
+component Meter inherits HorizontalLayout {
+    in property <image> icon;
+    in property <float> value;
+    in property <string> label;
+    spacing: 4px;
+    VerticalLayout { alignment: center; Image { source: root.icon; width: 18px; height: 18px; } }
+    VerticalLayout { alignment: center; Level { width: 36px; height: 4px; value: root.value; label: root.label; } }
+}
+
 export component RecordPanel inherits Window {
     title: "RustShoter — запись";
     icon: @image-url("assets/logo.png");
@@ -28,15 +48,27 @@ export component RecordPanel inherits Window {
     always-on-top: true;
     background: Theme.card;
     // размер — как PANEL в record_ui.rs
-    width: 336px;
-    height: message != "" ? 96px : 56px;
+    width: draw-only ? 384px : 336px;
+    height: draw-only ? 56px : 56px + (message != "" ? 40px : 0px) + (drawing ? 42px : 0px);
     // false — область выбрана, ждём «Старт»
     in property <bool> started;
     in property <bool> paused;
     in property <bool> muted;
     // микрофона нет — кнопку не показываем
     in property <bool> has-mic;
+    in property <bool> has-sys;
+    in property <float> mic-level;
+    in property <float> sys-level;
     in property <bool> drawing;
+    // рисование на экране без записи: только инструменты и крестик
+    in property <bool> draw-only;
+    // рисование: номер инструмента как в редакторе, цвет, секунд до исчезновения (0 — не исчезает)
+    in-out property <int> draw-tool: 2;
+    in-out property <color> draw-ink;
+    in-out property <int> draw-fade: 3;
+    callback draw-changed();
+    private property <int> ink-index: -1;
+    private property <[color]> inks: [#e5483b, #facc15, #22c55e, #3b82f6, #ffffff, #000000];
     in property <string> time: "00:00";
     in property <string> message;
     callback begin();
@@ -51,7 +83,7 @@ export component RecordPanel inherits Window {
     VerticalLayout {
         padding: 10px;
         spacing: 4px;
-        HorizontalLayout {
+        if !root.draw-only: HorizontalLayout {
             spacing: 3px;
             alignment: start;
             // ручка перетаскивания и таймер
@@ -69,6 +101,9 @@ export component RecordPanel inherits Window {
                     }
                     Text { text: root.time; color: Theme.text; font-family: Theme.font; font-size: Theme.body; font-weight: 600; vertical-alignment: center; }
                 }
+                // во время записи уровни — тонкими полосками под временем
+                if root.started && root.has-mic: Level { x: 8px; y: 28px; width: root.has-sys ? 40px : 85px; height: 3px; value: root.muted ? 0 : root.mic-level; label: "Уровень микрофона"; }
+                if root.started && root.has-sys: Level { x: root.has-mic ? 53px : 8px; y: 28px; width: root.has-mic ? 40px : 85px; height: 3px; value: root.sys-level; label: "Уровень системного звука"; }
                 dt := TouchArea {
                     mouse-cursor: move;
                     moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
@@ -76,6 +111,8 @@ export component RecordPanel inherits Window {
             }
             if !root.started: RecButton { icon: StudioIcons.record; tip: "Старт"; clicked => { root.begin(); } }
             if !root.started: RecButton { icon: StudioIcons.close; tip: "Отмена"; clicked => { root.cancel(); } }
+            if !root.started && root.has-mic: Meter { icon: StudioIcons.mic; value: root.mic-level; label: "Уровень микрофона"; }
+            if !root.started && root.has-sys: Meter { icon: StudioIcons.volume; value: root.sys-level; label: "Уровень системного звука"; }
             // «Стоп» — у таймера, «Отменить» — в самом конце, за карандашом и чертой: не промахнуться одним в другой
             if root.started: RecButton { icon: StudioIcons.stop; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
             if root.started: RecButton { icon: root.paused ? StudioIcons.play : StudioIcons.pause; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
@@ -86,6 +123,51 @@ export component RecordPanel inherits Window {
                 Rectangle { width: 1px; height: 20px; background: Theme.card-stroke; }
             }
             if root.started: RecButton { icon: StudioIcons.close; tip: "Отменить запись — ничего не сохранять"; clicked => { root.cancel(); } }
+        }
+        if root.drawing || root.draw-only: HorizontalLayout {
+            spacing: 3px;
+            alignment: start;
+            if root.draw-only: Rectangle {
+                width: 12px; height: 36px;
+                for i in 3: Rectangle { x: 4px; y: 10px + i * 6px; width: 3px; height: 3px; border-radius: 1.5px; background: Theme.tertiary; }
+                gt := TouchArea {
+                    mouse-cursor: move;
+                    moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
+                }
+            }
+            for d in [
+                { id: 2, icon: StudioIcons.pen, tip: "Карандаш" },
+                { id: 0, icon: StudioIcons.arrow, tip: "Стрелка" },
+                { id: 1, icon: StudioIcons.line, tip: "Линия" },
+                { id: 4, icon: StudioIcons.rect, tip: "Прямоугольник" },
+                { id: 5, icon: StudioIcons.ellipse, tip: "Овал" },
+                { id: 6, icon: StudioIcons.text, tip: "Текст" },
+            ]: RecButton { icon: d.icon; tip: d.tip; checked: root.draw-tool == d.id; clicked => { root.draw-tool = d.id; root.draw-changed(); } }
+            Rectangle {
+                width: 30px; height: 36px; border-radius: Theme.radius-control;
+                background: it.has-hover ? Theme.subtle : transparent;
+                accessible-role: button; accessible-label: "Следующий цвет"; accessible-action-default => { it.clicked(); }
+                Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.draw-ink; border-width: 1px; border-color: Theme.control-stroke; }
+                it := TouchArea { mouse-cursor: pointer; clicked => {
+                    root.ink-index = mod(root.ink-index + 1, root.inks.length);
+                    if root.inks[root.ink-index] == root.draw-ink { root.ink-index = mod(root.ink-index + 1, root.inks.length); }
+                    root.draw-ink = root.inks[root.ink-index];
+                    root.draw-changed();
+                } }
+            }
+            // через сколько рисунок исчезнет: 3 → 5 → 10 → не исчезает
+            Rectangle {
+                width: 42px; height: 36px; border-radius: Theme.radius-control;
+                background: ft.has-hover ? Theme.subtle : transparent;
+                accessible-role: button; accessible-label: root.draw-fade == 0 ? "Рисунок не исчезает" : "Рисунок исчезает через " + root.draw-fade + " с";
+                accessible-action-default => { ft.clicked(); }
+                Text { text: root.draw-fade == 0 ? "∞" : root.draw-fade + " с"; color: Theme.text; font-family: Theme.font; font-size: Theme.body; horizontal-alignment: center; vertical-alignment: center; }
+                ft := TouchArea { mouse-cursor: pointer; clicked => {
+                    root.draw-fade = root.draw-fade == 3 ? 5 : root.draw-fade == 5 ? 10 : root.draw-fade == 10 ? 0 : 3;
+                    root.draw-changed();
+                } }
+            }
+            if root.draw-only: RecButton { icon: StudioIcons.close; tip: "Закончить рисование"; clicked => { root.cancel(); } }
         }
         if root.message != "": Text {
             text: root.message; color: Theme.text; font-family: Theme.font; font-size: Theme.caption;

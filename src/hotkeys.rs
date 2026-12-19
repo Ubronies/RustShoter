@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub struct Combo { pub mods: u32, pub vk: u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Region, Window, Monitor, Desktop, Record, Pause, Draw }
+pub enum Action { Region, Window, Monitor, Desktop, Record, Pause, Draw, Scroll }
 
 const MODS: &[(u32, &str)] = &[(MOD_CONTROL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")];
 
@@ -233,6 +233,7 @@ pub fn register_all(h: &Hotkeys) -> Vec<(Action, Result<(), String>)> {
     let list: Vec<(Action, String)> = [
         (Action::Region, &h.region), (Action::Window, &h.window), (Action::Monitor, &h.monitor),
         (Action::Desktop, &h.desktop), (Action::Record, &h.record), (Action::Pause, &h.pause), (Action::Draw, &h.draw),
+        (Action::Scroll, &h.scroll),
     ].into_iter().filter(|(_, s)| !s.trim().is_empty()).map(|(a, s)| (a, s.clone())).collect();
     on_worker(move || {
         unregister_here();
@@ -397,7 +398,7 @@ mod tests {
     fn bad_combo_reports() {
         let _g = SERIAL.lock().unwrap();
         start(|_| {});
-        let hk = Hotkeys { region: "Ctrl+Банан".into(), window: String::new(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new() };
+        let hk = Hotkeys { region: "Ctrl+Банан".into(), window: String::new(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new(), scroll: String::new() };
         let r = register_all(&hk);
         unregister_all();
         assert!(r[0].1.is_err());
@@ -425,7 +426,7 @@ mod tests {
         });
         std::thread::sleep(std::time::Duration::from_millis(200));
         start(|a| if a == Action::Region { HITS.fetch_add(1, Ordering::SeqCst); });
-        let hk = Hotkeys { region: "F20".into(), window: String::new(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new() };
+        let hk = Hotkeys { region: "F20".into(), window: String::new(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new(), scroll: String::new() };
         register_all(&hk);
         let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F20, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
         unsafe { SendInput(2, [key(0), key(KEYEVENTF_KEYUP)].as_ptr(), std::mem::size_of::<INPUT>() as i32) };
@@ -463,7 +464,7 @@ mod tests {
     fn empty_hotkey_is_skipped() {
         let _g = SERIAL.lock().unwrap();
         start(|_| {});
-        let hk = Hotkeys { region: String::new(), window: "Ctrl+Alt+F21".into(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new() };
+        let hk = Hotkeys { region: String::new(), window: "Ctrl+Alt+F21".into(), monitor: String::new(), desktop: String::new(), record: String::new(), pause: String::new(), draw: String::new(), scroll: String::new() };
         let r = register_all(&hk);
         unregister_all();
         assert_eq!(r.len(), 1);

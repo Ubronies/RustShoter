@@ -62,6 +62,7 @@ pub struct Hotkeys {
     pub record: String,
     pub pause: String,
     pub draw: String,
+    pub scroll: String,
 }
 
 impl Default for Hotkeys {
@@ -75,6 +76,7 @@ impl Default for Hotkeys {
             record: s("Ctrl+Shift+PrtScr"),
             pause: s("Shift+Pause"),
             draw: s("Ctrl+Shift+D"),
+            scroll: s("Ctrl+Alt+PrtScr"),
         }
     }
 }
@@ -137,6 +139,8 @@ pub struct Settings {
     pub highlight_cursor: bool,
     pub highlight_clicks: bool,
     pub mute_warning: bool,
+    /// через сколько секунд рисунок поверх записи исчезает; 0 — остаётся
+    pub draw_fade: u8,
 }
 
 impl Default for Settings {
@@ -176,6 +180,7 @@ impl Default for Settings {
             highlight_cursor: false,
             highlight_clicks: false,
             mute_warning: true,
+            draw_fade: 3,
         }
     }
 }

@@ -182,3 +182,94 @@ mod elevation_tests {
         assert!(!super::is_elevated() || super::in_admin_group());
     }
 }
+
+/// Чьё окно впереди: имя exe в нижнем регистре.
+fn foreground_exe() -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let (mut buf, mut n, mut pid) = ([0u16; 512], 512u32, 0u32);
+    // SAFETY: буфер на 512 символов, хэндл процесса закрываем сами
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() { return String::new(); }
+        if QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut n) == 0 { n = 0; }
+        CloseHandle(p);
+    }
+    String::from_utf16_lossy(&buf[..n as usize]).rsplit('\\').next().unwrap_or_default().to_lowercase()
+}
+
+/// «Пуск», поиск, центр уведомлений: Windows держит их выше любых обычных окон «поверх всех».
+fn is_shell_flyout(exe: &str) -> bool {
+    ["searchapp.exe", "searchhost.exe", "searchui.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe"].contains(&exe)
+}
+
+/// Закрыть открытый «Пуск» (Esc), чтобы окно выделения не оказалось под ним. Снимок к этому моменту уже сделан.
+/// Подняться над «Пуском» может только подписанная программа (uiAccess), поэтому закрываем.
+pub fn close_start() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    if !is_shell_flyout(&foreground_exe()) { return; }
+    let key = |vk: u16, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    // Esc с набранным в поиске текстом сначала стирает текст — поэтому до трёх раз
+    for _ in 0..3 {
+        // зажатые от сочетания клавиши отпускаем: Ctrl+Esc снова открыл бы «Пуск», Alt+Esc переключил бы окно.
+        // Назад не нажимаем: если их отпустят в этот миг, клавиша «залипла» бы
+        let held = [VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN];
+        // пустая клавиша между нажатием и отпусканием Alt/Win — иначе откроется меню окна или сам «Пуск»
+        let mut inputs = vec![key(0xE8, 0), key(0xE8, KEYEVENTF_KEYUP)];
+        for vk in held {
+            // SAFETY: чтение состояния клавиши
+            if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
+                let ext = matches!(vk, VK_RCONTROL | VK_RMENU | VK_LWIN | VK_RWIN);
+                inputs.push(key(vk, KEYEVENTF_KEYUP | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 }));
+            }
+        }
+        inputs.extend([key(VK_ESCAPE, 0), key(VK_ESCAPE, KEYEVENTF_KEYUP)]);
+        // SAFETY: готовый массив INPUT и его длина
+        unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if !is_shell_flyout(&foreground_exe()) { return; }
+        }
+    }
+    crate::log::line("«Пуск» не закрылся");
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    #[test]
+    fn only_shell_flyouts_get_esc() {
+        assert!(is_shell_flyout("searchapp.exe") && is_shell_flyout("startmenuexperiencehost.exe"));
+        assert!(!is_shell_flyout("explorer.exe") && !is_shell_flyout("") && !is_shell_flyout("chrome.exe"));
+        // впереди всегда чьё-то окно, и имя процесса читается без пути
+        assert!(!foreground_exe().contains('\\'));
+    }
+
+    /// Открывает настоящий «Пуск» (без и с зажатыми клавишами сочетаний) и закрывает: `cargo test --lib -- --ignored start_closes`.
+    #[test]
+    #[ignore]
+    fn start_closes() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        // SAFETY: имитация клавиш; всё нажатое отпускается
+        let press = |vk: u16, up: bool| unsafe { keybd_event(vk as u8, 0, if up { KEYEVENTF_KEYUP } else { 0 }, 0) };
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        for held in [0, VK_LCONTROL, VK_LSHIFT, VK_LMENU] {
+            press(VK_LWIN, false);
+            press(VK_LWIN, true);
+            wait(900);
+            let opened = foreground_exe();
+            if held != 0 { press(held, false); }
+            let t = std::time::Instant::now();
+            close_start();
+            let took = t.elapsed();
+            wait(300);
+            let (after, down) = (foreground_exe(), held != 0 && unsafe { GetAsyncKeyState(held as i32) } < 0);
+            if held != 0 { press(held, true); }
+            println!("{held:#x}: {opened} -> {after}, {took:?}");
+            assert!(is_shell_flyout(&opened), "«Пуск» не открылся: {opened}");
+            assert!(!is_shell_flyout(&after) && !down, "клавиша {held:#x}: впереди {after}, зажата {down}");
+        }
+    }
+}

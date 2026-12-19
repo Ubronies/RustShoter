@@ -130,16 +130,26 @@ export component Overlay inherits Window {
     // выделение под запись видео: в меню только «Весь этот экран»
     in property <bool> record-mode;
 
-    callback finished(PxRect);
+    // второе — выделяли с зажатым Ctrl (редактор наоборот)
+    callback finished(PxRect, bool);
     // 0 — весь этот экран, 1 — все экраны, 2 — активное окно
     callback menu(int);
     callback cancel();
     // редактор: точки — в пикселях кадра
     callback draw-begin(int, int);
-    callback draw-move(int, int);
+    // третье — зажат Shift: ровная линия или квадрат
+    callback draw-move(int, int, bool);
     callback draw-end();
     callback put-text(int, int, string);
     callback undo();
+    // «Рука» нажала на пометку: true — её взяли (дальше draw-move и draw-end), false — тянем рамку
+    callback grab-shape(int, int) -> bool;
+    callback deselect();
+    // выбранная пометка: 0 — цвет, 1 — толщина, 2 — сдвинуть, 3 — удалить; false — ничего не выбрано
+    callback edit-shape(int, int, int) -> bool;
+    // её рамка (w и h — 0, если не выбрана) и точки, за которые её тянут
+    in property <PxRect> shape-sel;
+    in property <[PxRect]> shape-handles;
     // рамку передвинули или растянули
     callback sel-changed(PxRect);
     // "deliver", "copy", "save-as", "print", "ocr", "pin", "close"
@@ -149,6 +159,7 @@ export component Overlay inherits Window {
 
     private property <int> mx: max(0, min(shot.width - 1, floor(ta.mouse-x / 1phx)));
     private property <int> my: max(0, min(shot.height - 1, floor(ta.mouse-y / 1phx)));
+    private property <bool> shift;
     private property <bool> dragging;
     private property <bool> drawing;
     private property <int> sx;
@@ -207,6 +218,21 @@ export component Overlay inherits Window {
         };
     }
 
+    // выделение от точки нажатия до мыши; с Shift — квадрат по большей стороне, не дальше края кадра
+    pure function dragged(square: bool) -> PxRect {
+        if !square { return { x: min(sx, mx), y: min(sy, my), w: abs(mx - sx) + 1, h: abs(my - sy) + 1 }; }
+        return squared(min(max(abs(mx - sx), abs(my - sy)), min(mx < sx ? sx : shot.width - 1 - sx, my < sy ? sy : shot.height - 1 - sy)));
+    }
+    pure function squared(side: int) -> PxRect { { x: mx < sx ? sx - side : sx, y: my < sy ? sy - side : sy, w: side + 1, h: side + 1 } }
+
+    // стрелки: сдвинуть рамку на пиксель, с Shift — подвинуть её правый или нижний край
+    function nudge(dx: int, dy: int, grow: bool) {
+        if grow {
+            root.sel = { x: sel.x, y: sel.y, w: max(4, min(shot.width - sel.x, sel.w + dx)), h: max(4, min(shot.height - sel.y, sel.h + dy)) };
+        } else { root.sel = root.resized(root.sel, 3, 0, dx, dy); }
+        if root.editing { root.sel-changed(root.sel); }
+    }
+
     public function escape() {
         if texting { texting = false; ti.text = ""; keys.focus(); return; }
         if picking || colors-open || menu-open { picking = false; colors-open = false; menu-open = false; return; }
@@ -249,6 +275,7 @@ export component Overlay inherits Window {
             mouse-cursor: root.editing && root.tool == 9 && (root.moving || root.inside(mx, my)) ? MouseCursor.move : MouseCursor.crosshair;
             enabled: !done || editing;
             pointer-event(ev) => {
+                root.shift = ev.modifiers.shift;
                 if ev.kind == PointerEventKind.down && root.menu-open { root.menu-open = false; return; }
                 if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down && !root.editing && !root.dragging {
                     root.menu-x = self.mouse-x; root.menu-y = self.mouse-y; root.menu-open = true;
@@ -258,12 +285,14 @@ export component Overlay inherits Window {
                 if ev.kind == PointerEventKind.down {
                     if root.picking {
                         root.ink = root.pick(mx, my);
+                        root.edit-shape(0, 0, 0);
                         root.picking = false;
                         return;
                     }
                     root.colors-open = false;
                     if root.texting { root.commit-text(); return; }
                     if root.editing && root.inside(mx, my) {
+                        if root.tool == 9 && root.grab-shape(mx, my) { root.drawing = true; return; }
                         if root.tool == 9 { root.g-sel = root.sel; root.gx = mx; root.gy = my; root.moving = true; return; }
                         if root.tool == 6 {
                             root.text-x = mx; root.text-y = my; root.texting = true;
@@ -290,16 +319,27 @@ export component Overlay inherits Window {
                     root.has-sel = root.sel.w >= 4 && root.sel.h >= 4;
                     if root.editing {
                         if root.has-sel { root.sel-changed(root.sel); } else { root.sel = root.prev; root.has-sel = true; }
-                    } else if root.has-sel { root.done = true; root.finished(root.sel); }
+                    } else if root.has-sel { root.done = true; root.finished(root.sel, ev.modifiers.control); }
                 }
             }
             moved => {
                 if root.dragging {
-                    root.sel = { x: min(sx, mx), y: min(sy, my), w: abs(mx - sx) + 1, h: abs(my - sy) + 1 };
+                    root.sel = root.dragged(root.shift);
                 } else if root.moving {
                     root.sel = root.resized(root.g-sel, 3, 0, mx - root.gx, my - root.gy);
-                } else if root.drawing { root.draw-move(mx, my); }
+                } else if root.drawing { root.draw-move(mx, my, root.shift); }
             }
+    }
+
+    // выбранная пометка: рамка и точки, за которые её тянут (ловит их та же область мыши — см. grab-shape)
+    if editing && shape-handles.length > 2: Rectangle {
+        x: shape-sel.x * 1phx - 1px; y: shape-sel.y * 1phx - 1px;
+        width: shape-sel.w * 1phx + 2px; height: shape-sel.h * 1phx + 2px;
+        border-width: 1px; border-color: Theme.accent;
+    }
+    for p in (editing ? shape-handles : []): Rectangle {
+        x: p.x * 1phx - 5px; y: p.y * 1phx - 5px; width: 10px; height: 10px; border-radius: 5px;
+        background: white; border-width: 2px; border-color: Theme.accent;
     }
 
     // «Номер»: кружок со следующей цифрой едет за курсором — видно, что и где поставится
@@ -357,8 +397,21 @@ export component Overlay inherits Window {
         key-pressed(ev) => {
             if ev.text == Key.Escape { root.escape(); return accept; }
             if ev.text == Key.Return && root.has-sel {
-                if root.editing { root.act("deliver"); } else { root.done = true; root.finished(root.sel); }
+                if root.editing { root.act("deliver"); } else { root.done = true; root.finished(root.sel, ev.modifiers.control); }
                 return accept;
+            }
+            if root.has-sel && !root.dragging && !root.texting {
+                if root.editing && shape-handles.length > 0 {
+                    if ev.text == Key.LeftArrow { root.edit-shape(2, -1, 0); return accept; }
+                    if ev.text == Key.RightArrow { root.edit-shape(2, 1, 0); return accept; }
+                    if ev.text == Key.UpArrow { root.edit-shape(2, 0, -1); return accept; }
+                    if ev.text == Key.DownArrow { root.edit-shape(2, 0, 1); return accept; }
+                    if ev.text == Key.Delete || ev.text == Key.Backspace { root.edit-shape(3, 0, 0); return accept; }
+                }
+                if ev.text == Key.LeftArrow { root.nudge(-1, 0, ev.modifiers.shift); return accept; }
+                if ev.text == Key.RightArrow { root.nudge(1, 0, ev.modifiers.shift); return accept; }
+                if ev.text == Key.UpArrow { root.nudge(0, -1, ev.modifiers.shift); return accept; }
+                if ev.text == Key.DownArrow { root.nudge(0, 1, ev.modifiers.shift); return accept; }
             }
             // буквы по раскладке: в русской Ctrl+C приходит как «с»
             if root.editing && ev.modifiers.control {
@@ -405,7 +458,7 @@ export component Overlay inherits Window {
             spacing: 2px;
             // id — номер инструмента (0–8 — рисование, как TOOLS в editor_ui.rs; 9 — «Рука», первая в ряду)
             for t in [
-                { id: 9, icon: StudioIcons.hand, tip: "Рука — двигать рамку" },
+                { id: 9, icon: StudioIcons.hand, tip: "Рука — двигать рамку и пометки" },
                 { id: 0, icon: StudioIcons.arrow, tip: "Стрелка" },
                 { id: 1, icon: StudioIcons.line, tip: "Линия" },
                 { id: 2, icon: StudioIcons.pen, tip: "Карандаш" },
@@ -417,14 +470,14 @@ export component Overlay inherits Window {
                 { id: 8, icon: StudioIcons.blur, tip: "Размытие" },
             ]: IconButton {
                 icon: t.icon; tip: t.tip; checked: root.tool == t.id;
-                clicked => { root.commit-text(); root.tool = t.id; }
+                clicked => { root.commit-text(); root.deselect(); root.tool = t.id; }
             }
             Rectangle { width: 1px; background: Theme.separator; }
             Slider {
                 width: 110px;
                 minimum: 1; maximum: 20; step: 1;
                 value: root.thickness;
-                changed(v) => { root.thickness = round(v); }
+                changed(v) => { root.thickness = round(v); root.edit-shape(1, 0, 0); }
             }
             Text {
                 width: 22px; vertical-alignment: center; horizontal-alignment: center;
@@ -468,7 +521,7 @@ export component Overlay inherits Window {
                     border-width: root.ink == c ? 2px : 1px;
                     border-color: root.ink == c ? Theme.accent : Theme.control-stroke;
                 }
-                sw := TouchArea { clicked => { root.ink = c; root.colors-open = false; } }
+                sw := TouchArea { clicked => { root.ink = c; root.colors-open = false; root.edit-shape(0, 0, 0); } }
             }
             Rectangle { width: 1px; background: Theme.separator; }
             IconButton {

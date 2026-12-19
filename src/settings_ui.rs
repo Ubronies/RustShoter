@@ -49,12 +49,12 @@ pub fn window_chrome(w: &slint::Window, dark: bool) -> bool {
 /// «Ctrl+Shift+D» → «Ctrl + Shift + D»: так сочетание читается в поле настроек.
 fn spaced(k: &str) -> String { k.replace('+', " + ") }
 
-fn hotkey_list(h: &Hotkeys) -> [String; 7] {
-    [h.region.clone(), h.window.clone(), h.monitor.clone(), h.desktop.clone(), h.record.clone(), h.pause.clone(), h.draw.clone()]
+pub fn hotkey_list(h: &Hotkeys) -> [String; 8] {
+    [h.region.clone(), h.window.clone(), h.monitor.clone(), h.desktop.clone(), h.record.clone(), h.pause.clone(), h.draw.clone(), h.scroll.clone()]
 }
 
 fn hotkey_slot(h: &mut Hotkeys, i: usize) -> &mut String {
-    match i { 0 => &mut h.region, 1 => &mut h.window, 2 => &mut h.monitor, 3 => &mut h.desktop, 4 => &mut h.record, 5 => &mut h.pause, _ => &mut h.draw }
+    match i { 0 => &mut h.region, 1 => &mut h.window, 2 => &mut h.monitor, 3 => &mut h.desktop, 4 => &mut h.record, 5 => &mut h.pause, 6 => &mut h.draw, _ => &mut h.scroll }
 }
 
 fn strings(v: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
@@ -201,12 +201,14 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     });
 }
 
+/// Действия в порядке полей окна (и `hotkey_list`).
+const ORDER: [Action; 8] = [Action::Region, Action::Window, Action::Monitor, Action::Desktop, Action::Record, Action::Pause, Action::Draw, Action::Scroll];
+
 /// Зарегистрировать хоткеи из текущих настроек; ошибки — под полями.
 fn apply_hotkeys(cfg: &Cfg) {
     let s = flow::settings();
     let res = crate::apply_hotkeys(&s);
-    let order = [Action::Region, Action::Window, Action::Monitor, Action::Desktop, Action::Record, Action::Pause, Action::Draw];
-    cfg.set_hotkey_errors(strings(order.iter().map(|a| {
+    cfg.set_hotkey_errors(strings(ORDER.iter().map(|a| {
         res.iter().find(|(x, _)| x == a).and_then(|(_, r)| r.as_ref().err().cloned()).unwrap_or_default()
     })));
 }
@@ -382,7 +384,7 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         w.global::<Theme>().set_win10(winsys::is_win10());
         let cfg = w.global::<Cfg>();
         fill(&cfg, &flow::settings());
-        if w.get_page() == 3 { refresh_devices(&cfg, &flow::settings()); }
+        if w.get_page() == 1 { refresh_devices(&cfg, &flow::settings()); }
         cfg.set_prtscr_taken(winsys::snipping_prtscr_enabled() || cfg.get_prtscr_relogin());
         let _ = w.show();
         w.set_mica(window_chrome(w.window(), dark));
@@ -402,7 +404,7 @@ thread_local! {
 
 /// Открыть настройки на «О программе».
 pub fn show_about() {
-    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.set_page(4); }
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.set_page(2); }
     if let Some(f) = SHOW.with(|s| s.borrow().clone()) { f(); }
 }
 
@@ -438,7 +440,10 @@ thread_local! {
     static PICK_TIMER: slint::Timer = slint::Timer::default();
 }
 
-/// Панель «Скриншот / Видео / Все экраны» у курсора (клик по трею). Закрывается, когда теряет фокус.
+/// Размер панели у трея в логических px — как PickPanel в settings.slint.
+const PICK_SIZE: (f32, f32) = (344.0, 182.0);
+
+/// Панель режимов у курсора (клик по трею). Закрывается, когда теряет фокус.
 /// Над курсором (трей обычно внизу), правым краем к курсору, целиком на мониторе.
 fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshoter::capture::Rect) -> (i32, i32) {
     let x = (cur.0 - size.0).clamp(mon.left, mon.right - size.0);
@@ -469,14 +474,14 @@ pub fn show_pick_panel() {
     // SAFETY: выходная структура
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
     let m = rustshoter::capture::monitor_under_cursor();
-    let (w, h) = ((352.0 * m.scale) as i32, (140.0 * m.scale) as i32);
+    let (w, h) = ((PICK_SIZE.0 * m.scale) as i32, (PICK_SIZE.1 * m.scale) as i32);
     let (x, y) = panel_pos((pt.x, pt.y), (w, h), m.rect);
     let p = PICK.with(|p| p.borrow().as_ref().map(|p| p.clone_strong())).or_else(|| {
         overlay::place_next(x, y, w as u32, h as u32);
         let p = PickPanel::new().ok()?;
         p.on_pick(|i| {
             hide_pick_panel();
-            let a = match i { 0 => Action::Region, 1 => Action::Record, _ => Action::Desktop };
+            let a = ORDER[i.clamp(0, 7) as usize];
             // панель должна исчезнуть с экрана до снимка, иначе она попадает в кадр
             slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a));
         });
@@ -488,6 +493,7 @@ pub fn show_pick_panel() {
     p.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
     p.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
     p.global::<Theme>().set_win10(winsys::is_win10());
+    p.set_keys(strings(hotkey_list(&flow::settings().hotkeys)));
     // окно создаётся один раз — каждый показ у текущего курсора
     p.window().set_position(slint::PhysicalPosition::new(x, y));
     let _ = p.show();
@@ -552,10 +558,10 @@ mod tests {
         crate::test_ui::init();
         let w = SettingsWindow::new().unwrap();
         w.window().set_size(slint::PhysicalSize::new(900, 640));
-        // как вживую: окно открылось на «Общих», потом переход на длинную страницу «Видео»
+        // как вживую: окно открылось на «Снимке», потом переход на длинную страницу «Видео»
         w.show().unwrap();
         crate::test_ui::render(900, 640);
-        w.set_page(3);
+        w.set_page(1);
         // наведение — до первого снимка: подсветка под мышью не должна сойти за прокрутку
         w.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(500.0, 300.0) });
         let before = crate::test_ui::render(900, 640);
@@ -578,19 +584,51 @@ mod tests {
         cfg.set_default_hotkeys(strings(keys.clone().map(|k| spaced(&k))));
         keys[1] = "Ctrl+Alt+W".into();
         cfg.set_hotkeys(strings(keys.map(|k| spaced(&k))));
-        cfg.set_version("0.5.3".into());
+        cfg.set_version(env!("CARGO_PKG_VERSION").into());
+        cfg.set_cam(1);
+        cfg.set_hl_cursor(true);
+        cfg.set_hl_clicks(true);
+        cfg.set_admin_member(true);
         cfg.set_also_save(true);
+        w.global::<Theme>().set_motion(false); // иначе кадр застаёт начало анимации
         w.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
         cfg.set_shots_dir(r"C:\Users\User\Pictures\RustShoter".into());
         w.show().unwrap();
         for dark in [true, false] {
             w.global::<Theme>().set_dark(dark);
-            for page in 0..5 {
+            for page in 0..3 {
                 w.set_page(page);
                 let px: Vec<u8> = crate::test_ui::render(980, 700).concat();
                 let name = format!("p{page}-{}.png", if dark { "dark" } else { "light" });
                 image::RgbaImage::from_raw(980, 700, px).unwrap().save(dir.join(name)).unwrap();
             }
+        }
+        let save = |name: &str, w: u32, h: u32| image::RgbaImage::from_raw(w, h, crate::test_ui::render(w, h).concat()).unwrap().save(dir.join(name)).unwrap();
+        for dark in [true, false] {
+            let th = if dark { "dark" } else { "light" };
+            let p = PickPanel::new().unwrap();
+            p.window().set_size(slint::PhysicalSize::new(PICK_SIZE.0 as u32, PICK_SIZE.1 as u32));
+            p.global::<Theme>().set_dark(dark);
+            p.set_keys(strings(hotkey_list(&Hotkeys::default())));
+            p.show().unwrap();
+            save(&format!("pick-{th}.png"), PICK_SIZE.0 as u32, PICK_SIZE.1 as u32);
+            let r = crate::RecordPanel::new().unwrap();
+            r.global::<Theme>().set_dark(dark);
+            r.set_has_mic(true);
+            r.set_has_sys(true);
+            r.set_mic_level(0.6);
+            r.set_sys_level(0.3);
+            r.set_draw_ink(slint::Color::from_rgb_u8(0xe5, 0x48, 0x3b));
+            r.window().set_size(slint::PhysicalSize::new(336, 56));
+            r.show().unwrap();
+            save(&format!("rec-ready-{th}.png"), 336, 56);
+            r.set_started(true);
+            r.set_drawing(true);
+            r.window().set_size(slint::PhysicalSize::new(336, 98));
+            save(&format!("rec-draw-{th}.png"), 336, 98);
+            r.set_draw_only(true);
+            r.window().set_size(slint::PhysicalSize::new(384, 56));
+            save(&format!("draw-only-{th}.png"), 384, 56);
         }
     }
 
