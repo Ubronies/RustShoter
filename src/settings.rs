@@ -52,6 +52,10 @@ pub enum VideoQuality { Hd720, #[default] FullHd30, FullHd60, Qhd60, Uhd60 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum CamSize { S, #[default] M, L }
 
+/// Форма окна с камерой; меняется двойным щелчком по нему.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum CamShape { #[default] Circle, Square, Wide }
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(default)]
 pub struct Hotkeys {
@@ -136,6 +140,9 @@ pub struct Settings {
     /// symbolic link камеры; None — не подключена
     pub camera: Option<String>,
     pub cam_size: CamSize,
+    /// размер, выставленный мышью, в логических px; 0 — по `cam_size`
+    pub cam_px: u16,
+    pub cam_shape: CamShape,
     pub highlight_cursor: bool,
     pub highlight_clicks: bool,
     pub mute_warning: bool,
@@ -177,6 +184,8 @@ impl Default for Settings {
             system_audio: None,
             camera: None,
             cam_size: CamSize::M,
+            cam_px: 0,
+            cam_shape: CamShape::Circle,
             highlight_cursor: false,
             highlight_clicks: false,
             mute_warning: true,

@@ -1,18 +1,18 @@
 //! Запись видео: выделение → панель управления и рамка → движок → файл.
-use crate::{flow, layered::Layered, overlay, tray, RecordPanel, Theme};
+use crate::{flow, layered::Layered, overlay, tray, RecordPanel, SourceRow, Theme};
 use rustshoter::capture::{self, MonitorInfo, Rect};
 use rustshoter::hotkeys::Action;
-use rustshoter::record::audio::Meter;
+use rustshoter::record::audio::{self, Meter};
 use rustshoter::record::engine::Recording;
 use rustshoter::record::state::{next, Effect, RecState};
 use rustshoter::settings::Settings;
-use slint::{ComponentHandle, PhysicalPosition};
+use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// Размер панели в логических px — как в `record.slint`.
-const PANEL: (f32, f32) = (336.0, 56.0);
+const PANEL: (f32, f32) = (360.0, 56.0);
 /// Панель рисования без записи (`draw-only`).
 const DRAW_PANEL: (f32, f32) = (384.0, 56.0);
 /// Говорит в заглушённый микрофон дольше этого (тиков по 500 мс) — предупредить.
@@ -32,6 +32,11 @@ struct Session {
     loud: u32,
     _highlight: Option<crate::highlight_ui::Highlight>,
     _camera: Option<crate::camera_ui::Bubble>,
+    /// микрофон и звук компьютера этой записи: сначала из настроек, на панели можно сменить
+    mic: Option<String>,
+    sys: Option<String>,
+    /// что значат строки открытого списка: (звук компьютера, устройство); None — заголовок
+    choices: Vec<Option<(bool, Option<String>)>>,
     /// уровни звука до начала записи
     meter: Option<Meter>,
     /// обновляет полоски уровней
@@ -54,16 +59,20 @@ fn add_note(ses: &mut Session, text: &str) {
 }
 
 /// Высота панели — как `height` в record.slint.
-fn panel_height(message: bool, drawing: bool) -> f32 { PANEL.1 + if message { 40.0 } else { 0.0 } + if drawing { 42.0 } else { 0.0 } }
+fn panel_height(message: bool, drawing: bool, rows: usize) -> f32 {
+    PANEL.1 + if message { 40.0 } else { 0.0 } + if drawing { 42.0 } else { 0.0 } + if rows > 0 { rows as f32 * 28.0 + 4.0 } else { 0.0 }
+}
 
-/// Поменять сообщение или строку рисования. Панель растёт вниз: не даём ей уйти за экран и залезть в кадр.
-fn grow(s: &mut Session, message: &str, drawing: bool) {
+/// Поменять сообщение, строку рисования или список источников. Панель растёт вниз: не даём ей уйти за экран и залезть в кадр.
+fn grow(s: &mut Session, message: &str, drawing: bool, sources: ModelRc<SourceRow>) {
     let p = &s.panel;
     let k = p.window().scale_factor();
     let size = |h: f32| ((PANEL.0 * k) as i32, (h * k) as i32);
-    let (old, new) = (size(panel_height(!p.get_message().is_empty(), p.get_drawing())), size(panel_height(!message.is_empty(), drawing)));
+    let old = size(panel_height(!p.get_message().is_empty(), p.get_drawing(), p.get_sources().row_count()));
+    let new = size(panel_height(!message.is_empty(), drawing, sources.row_count()));
     p.set_message(message.into());
     p.set_drawing(drawing);
+    p.set_sources(sources);
     if new.1 <= old.1 { return; }
     let (m, pos) = (s.mon.rect, p.window().position());
     let area = Rect {
@@ -86,7 +95,52 @@ fn hide_from_capture(s: &mut Session) {
 
 fn say(s: &mut Session, text: &str) {
     let drawing = s.panel.get_drawing();
-    if s.panel.get_message() != text { grow(s, text, drawing); }
+    if s.panel.get_message() != text { let src = s.panel.get_sources(); grow(s, text, drawing, src); }
+}
+
+/// Строки списка источников и что каждая значит.
+fn source_rows(mic: &Option<String>, sys: &Option<String>) -> (Vec<SourceRow>, Vec<Option<(bool, Option<String>)>>) {
+    let (mut rows, mut choices) = (Vec::new(), Vec::new());
+    for (loopback, title, cur) in [(false, "Микрофон", mic), (true, "Звук компьютера", sys)] {
+        rows.push(SourceRow { text: title.into(), head: true, on: false });
+        choices.push(None);
+        let list = audio::devices(!loopback);
+        // выбранное отключили — пишется устройство по умолчанию, его и отмечаем
+        let cur = cur.as_ref().map(|c| if list.iter().any(|d| d.0 == *c) { c.clone() } else { String::new() });
+        let all = [(None, "Выключен".to_string()), (Some(String::new()), "По умолчанию".to_string())].into_iter().chain(list.into_iter().map(|(id, name)| (Some(id), name)));
+        for (id, name) in all {
+            rows.push(SourceRow { text: name.into(), head: false, on: id == cur });
+            choices.push(Some((loopback, id)));
+        }
+    }
+    (rows, choices)
+}
+
+fn toggle_sources() {
+    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() {
+        let rows = if s.panel.get_sources().row_count() > 0 { Vec::new() } else {
+            let (rows, choices) = source_rows(&s.mic, &s.sys);
+            s.choices = choices;
+            rows
+        };
+        let (m, d) = (s.panel.get_message(), s.panel.get_drawing());
+        grow(s, &m, d, ModelRc::new(VecModel::from(rows)));
+    });
+}
+
+/// Выбрали источник в списке: действует сразу и только для этой записи, настройки не меняются.
+fn pick_source(i: i32) {
+    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() {
+        let Some(Some((loopback, id))) = s.choices.get(i as usize).cloned() else { return };
+        if loopback { s.sys = id } else { s.mic = id }
+        match &s.rec {
+            Some(r) => r.set_sources(s.mic.clone(), s.sys.clone()),
+            None => s.meter = Some(Meter::start(s.mic.clone(), s.sys.clone())),
+        }
+        s.panel.set_has_mic(s.mic.is_some());
+        s.panel.set_has_sys(s.sys.is_some());
+    });
+    toggle_sources();
 }
 
 /// Полоски уровней: до записи — от `Meter`, во время — от движка.
@@ -252,11 +306,14 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     panel.on_toggle_pause(|| on_action(Action::Pause));
     panel.on_toggle_mute(toggle_mute);
     panel.on_toggle_draw(toggle_draw);
+    panel.on_toggle_sources(toggle_sources);
+    panel.on_pick_source(pick_source);
     let _ = panel.show();
     let frame = frame(&mon, area);
     S.with(|c| *c.borrow_mut() = Some(Session {
         state: RecState::Ready, mon, area, rec: None, panel, _frame: frame,
         timer: slint::Timer::default(), note: String::new(), loud: 0, _highlight: None, _camera: None,
+        mic: s.mic.clone(), sys: s.system_audio.clone(), choices: Vec::new(),
         meter: (!s.record_immediately).then(|| Meter::start(s.mic.clone(), s.system_audio.clone())), levels: slint::Timer::default(), hidden: false,
     }));
     S.with(|c| if let Some(s) = c.borrow().as_ref() { s.levels.start(slint::TimerMode::Repeated, Duration::from_millis(80), show_levels); });
@@ -285,12 +342,17 @@ fn fmt_time(d: Duration) -> String {
 }
 
 fn start_recording() {
-    let s = flow::settings();
+    let mut s = flow::settings();
     let started = S.with(|c| {
         let mut c = c.borrow_mut();
         let ses = c.as_mut()?;
         if ses.rec.is_some() { return None; }
         ses.meter = None;
+        (s.mic, s.system_audio) = (ses.mic.clone(), ses.sys.clone());
+        // без звука на старте в файле нет звуковой дорожки — добавить её на ходу нельзя
+        ses.panel.set_can_switch(s.mic.is_some() || s.system_audio.is_some());
+        let m = ses.panel.get_message();
+        grow(ses, &m, false, ModelRc::default());
         Some(Recording::start(&ses.mon, ses.area, &s, video_path(&s)).map(|r| {
             ses.note = r.warnings.join("\n");
             say(ses, &ses.note.clone());
@@ -299,7 +361,7 @@ fn start_recording() {
             ses._highlight = crate::highlight_ui::start(s.highlight_cursor, s.highlight_clicks);
             if let Some(id) = s.camera.as_deref() {
                 let at = (ses.mon.rect.left + ses.area.0 as i32, ses.mon.rect.top + (ses.area.1 + ses.area.3) as i32);
-                match crate::camera_ui::start(id, s.cam_size, ses.mon.scale, at, camera_failed) {
+                match crate::camera_ui::start(id, &s, ses.mon.scale, at, camera_failed) {
                     Ok(b) => ses._camera = Some(b),
                     Err(e) => add_note(ses, &format!("Камера не подключилась: {e}")),
                 }
@@ -418,7 +480,7 @@ fn toggle_draw() {
         });
     }
     let on = crate::draw_layer::is_on();
-    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() { let m = s.panel.get_message(); grow(s, &m, on) });
+    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() { let (m, src) = (s.panel.get_message(), s.panel.get_sources()); grow(s, &m, on, src) });
 }
 
 #[cfg(test)]

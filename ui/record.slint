@@ -41,6 +41,29 @@ component Meter inherits HorizontalLayout {
     VerticalLayout { alignment: center; Level { width: 36px; height: 4px; value: root.value; label: root.label; } }
 }
 
+// Строка списка источников звука: заголовок группы или устройство.
+export struct SourceRow { text: string, head: bool, on: bool }
+
+component SourceItem inherits Rectangle {
+    in property <SourceRow> item;
+    callback clicked();
+    height: 28px;
+    border-radius: Theme.radius-control;
+    background: !item.head && st.has-hover ? Theme.subtle : transparent;
+    accessible-role: radio-button; accessible-label: item.text;
+    accessible-checkable: !item.head; accessible-checked: item.on;
+    accessible-action-default => { if !root.item.head { root.clicked(); } }
+    if item.on: Rectangle { x: 4px; width: 3px; height: 14px; border-radius: 1.5px; background: Theme.accent; }
+    Text {
+        x: 14px; width: parent.width - 22px; height: 100%;
+        text: root.item.text; overflow: elide; vertical-alignment: center;
+        font-family: Theme.font; font-size: root.item.head ? 12px : 13px;
+        color: root.item.head ? Theme.secondary : Theme.text;
+    }
+    if !item.head: key := Press { activate => { root.clicked(); } }
+    st := TouchArea { enabled: !root.item.head; mouse-cursor: root.item.head ? default : pointer; clicked => { root.clicked(); } }
+}
+
 export component RecordPanel inherits Window {
     title: "RustShoter — запись";
     icon: @image-url("assets/logo.png");
@@ -48,8 +71,8 @@ export component RecordPanel inherits Window {
     always-on-top: true;
     background: Theme.card;
     // размер — как PANEL в record_ui.rs
-    width: draw-only ? 384px : 336px;
-    height: draw-only ? 56px : 56px + (message != "" ? 40px : 0px) + (drawing ? 42px : 0px);
+    width: draw-only ? 384px : 360px;
+    height: draw-only ? 56px : 56px + (message != "" ? 40px : 0px) + (drawing ? 42px : 0px) + (sources.length > 0 ? sources.length * 28px + 4px : 0px);
     // false — область выбрана, ждём «Старт»
     in property <bool> started;
     in property <bool> paused;
@@ -77,6 +100,11 @@ export component RecordPanel inherits Window {
     callback toggle-pause();
     callback toggle-mute();
     callback toggle-draw();
+    // микрофон и звук компьютера можно сменить на ходу (запись начата со звуком); список открыт, пока не пуст
+    in property <bool> can-switch: true;
+    in property <[SourceRow]> sources;
+    callback toggle-sources();
+    callback pick-source(int);
     // окно тянут за пустое место: сдвиг в логических px
     callback drag(length, length);
 
@@ -117,6 +145,16 @@ export component RecordPanel inherits Window {
             if root.started: RecButton { icon: StudioIcons.stop; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
             if root.started: RecButton { icon: root.paused ? StudioIcons.play : StudioIcons.pause; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
             if root.started && root.has-mic: RecButton { icon: root.muted ? StudioIcons.mic-off : StudioIcons.mic; checked: root.muted; tip: "Микрофон"; clicked => { root.toggle-mute(); } }
+            if root.can-switch: Rectangle {
+                width: 18px; height: 36px; border-radius: Theme.radius-control;
+                background: root.sources.length > 0 ? Theme.accent.with-alpha(0.15) : src.has-hover ? Theme.subtle : transparent;
+                accessible-role: button; accessible-label: "Выбрать микрофон и звук компьютера"; accessible-expanded: root.sources.length > 0;
+                accessible-action-default => { root.toggle-sources(); }
+                Text { text: root.sources.length > 0 ? "\u{E70E}" : "\u{E70D}"; font-family: Theme.icons; font-size: 10px; color: Theme.secondary; }
+                srk := Press { activate => { root.toggle-sources(); } }
+                FocusRing { show: srk.has-focus; }
+                src := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-sources(); } }
+            }
             if root.started: RecButton { icon: StudioIcons.pen; checked: root.drawing; tip: "Рисовать (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
             if root.started: Rectangle {
                 width: 9px;
@@ -169,9 +207,12 @@ export component RecordPanel inherits Window {
             }
             if root.draw-only: RecButton { icon: StudioIcons.close; tip: "Закончить рисование"; clicked => { root.cancel(); } }
         }
+        if root.sources.length > 0: VerticalLayout {
+            for r[i] in root.sources: SourceItem { item: r; clicked => { root.pick-source(i); } }
+        }
         if root.message != "": Text {
             text: root.message; color: Theme.text; font-family: Theme.font; font-size: Theme.caption;
-            wrap: word-wrap; width: 316px;
+            wrap: word-wrap; width: 340px;
         }
     }
     // Windows 11 скругляет само окно (радиус 8 px) — рамка повторяет угол; на Windows 10 окно прямоугольное

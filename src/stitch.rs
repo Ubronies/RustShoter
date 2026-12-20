@@ -53,6 +53,12 @@ impl Stitcher {
         Step::Added(d as u32)
     }
 
+    /// Нижние `rows` строк того, что уже склеено, без копирования.
+    pub fn tail(&self, rows: u32) -> image::ImageBuffer<image::Rgba<u8>, &[u8]> {
+        let rows = rows.min(self.height());
+        image::ImageBuffer::from_raw(self.w, rows, &self.out[self.out.len() - (rows * self.w * 4) as usize..]).expect("целое число строк")
+    }
+
     pub fn finish(self) -> RgbaImage {
         let h = self.height();
         RgbaImage::from_raw(self.w, h, self.out).expect("целое число строк")
@@ -126,6 +132,7 @@ mod tests {
         let mut s = Stitcher::new(&view(&p, 0, false));
         for at in [100, 260, 431, 700] { assert!(matches!(s.add(&view(&p, at, false), 150.0), Step::Added(_)), "{at}"); }
         assert_eq!(s.add(&view(&p, 700, false), 150.0), Step::Same);
+        assert!(s.tail(5000).dimensions() == (400, 1000) && s.tail(300).get_pixel(5, 7) == p.get_pixel(5, 707));
         assert!(s.finish() == image::imageops::crop_imm(&p, 0, 0, 400, 1000).to_image());
     }
 

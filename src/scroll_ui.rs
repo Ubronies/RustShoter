@@ -16,6 +16,8 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
     /// рамка и подпись, пока идёт прокрутка
     static MARKS: RefCell<Vec<Layered>> = const { RefCell::new(Vec::new()) };
+    /// уменьшенная картинка того, что уже склеено
+    static PREVIEW: RefCell<Option<Layered>> = const { RefCell::new(None) };
 }
 
 pub fn start() {
@@ -33,10 +35,15 @@ pub fn start() {
         std::thread::spawn(move || {
             // окно выделения успевает исчезнуть с экрана
             std::thread::sleep(Duration::from_millis(200));
-            let r = run(&mon, area, webp);
+            let r = run(&mon, area, webp, &|st| {
+                let (img, size) = (thumb(&mon, st), (st.tail(1).width(), st.height()));
+                let mon = mon.clone();
+                let _ = slint::invoke_from_event_loop(move || preview(&mon, area, &img, size));
+            });
             let _ = slint::invoke_from_event_loop(move || {
                 BUSY.with(|b| b.set(false));
                 MARKS.with(|m| m.borrow_mut().clear());
+                PREVIEW.with(|p| p.borrow_mut().take());
                 finish(r);
             });
         });
@@ -71,6 +78,47 @@ fn label(mon: &MonitorInfo, area: Rect) -> Option<Layered> {
     if record_ui::inside(area, at, (w, h)) { unsafe { SetWindowDisplayAffinity(l.hwnd(), WDA_EXCLUDEFROMCAPTURE) }; }
     l.show(at.0, at.1, &pm);
     Some(l)
+}
+
+/// Ширина предпросмотра и самая большая его высота, физические px.
+fn thumb_max(mon: &MonitorInfo) -> (u32, u32) { ((160.0 * mon.scale) as u32, (mon.rect.height() as f32 * 0.6) as u32) }
+
+/// Низ склеенного, уменьшенный до полосы сбоку: видно, что страница идёт и где она сейчас.
+fn thumb(mon: &MonitorInfo, st: &Stitcher) -> image::RgbaImage {
+    let (tw, th) = thumb_max(mon);
+    let w = st.tail(1).width();
+    let k = (tw as f32 / w as f32).min(1.0);
+    let part = st.tail((th as f32 / k) as u32);
+    image::imageops::thumbnail(&part, ((w as f32 * k) as u32).max(1), ((part.height() as f32 * k) as u32).max(1))
+}
+
+/// Полоса справа от области, нет места — слева, иначе внутри, но спрятана от захвата.
+fn preview(mon: &MonitorInfo, area: Rect, img: &image::RgbaImage, size: (u32, u32)) {
+    let (pad, font) = ((8.0 * mon.scale) as i32, 12.0 * mon.scale);
+    let text = format!("{} × {}", size.0, size.1);
+    let (tw, th) = text_size(&text, font);
+    let max = thumb_max(mon);
+    let (w, h) = (max.0 as i32 + 2 * pad, img.height() as i32 + th as i32 + 2 * pad + pad / 2);
+    let Some(mut pm) = tiny_skia::Pixmap::new(w as u32, h as u32) else { return };
+    pm.fill(tiny_skia::Color::from_rgba8(0x20, 0x20, 0x20, 255));
+    let Some(pic) = tiny_skia::IntSize::from_wh(img.width(), img.height()).and_then(|s| tiny_skia::Pixmap::from_vec(img.as_raw().clone(), s)) else { return };
+    pm.draw_pixmap((w - img.width() as i32) / 2, pad, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    draw(&mut pm, &Shape::Text { at: Pt { x: (w as f32 - tw) / 2.0, y: (pad + img.height() as i32 + pad / 2) as f32 }, text, size: font, color: 0xFFFFFF });
+    let gap = 12;
+    let x = if area.right + gap + w <= mon.rect.right { area.right + gap }
+        else if area.left - gap - w >= mon.rect.left { area.left - gap - w }
+        else { area.right - gap - w };
+    // верх не прыгает, пока полоса растёт
+    let y = area.top.min(mon.rect.bottom - gap - max.1 as i32 - th as i32 - 3 * pad).max(mon.rect.top + gap);
+    PREVIEW.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.is_none() {
+            *p = Layered::new();
+            // SAFETY: своё окно
+            if let Some(l) = p.as_ref() && x < area.right && x + w > area.left { unsafe { SetWindowDisplayAffinity(l.hwnd(), WDA_EXCLUDEFROMCAPTURE) }; }
+        }
+        if let Some(l) = p.as_ref() { l.show(x, y, &pm); }
+    });
 }
 
 fn down(vk: u16) -> bool {
@@ -109,8 +157,8 @@ fn still(mon: &MonitorInfo, area: Rect) -> Result<image::RgbaImage, String> {
     }
 }
 
-/// Картинка и «дальше не сошлось».
-fn run(mon: &MonitorInfo, area: Rect, webp: bool) -> Result<(image::RgbaImage, bool), String> {
+/// Картинка и «дальше не сошлось». `grown` — склеенное подросло.
+fn run(mon: &MonitorInfo, area: Rect, webp: bool, grown: &dyn Fn(&Stitcher)) -> Result<(image::RgbaImage, bool), String> {
     let (w, h) = (area.width() as u32, area.height() as u32);
     // WebP не бывает выше 16383 строк, JPEG — 65535
     let max = (MAX_PIXELS / w).min(if webp { 16_000 } else { 60_000 });
@@ -122,6 +170,7 @@ fn run(mon: &MonitorInfo, area: Rect, webp: bool) -> Result<(image::RgbaImage, b
     aim();
     let r = (|| {
         let mut st = Stitcher::new(&still(mon, area)?);
+        grown(&st);
         let (mut notches, mut per, mut tries) = (1, 100.0 * mon.scale, 0);
         while st.height() + h <= max {
             // с зажатым Ctrl колёсико меняло бы масштаб
@@ -134,6 +183,7 @@ fn run(mon: &MonitorInfo, area: Rect, webp: bool) -> Result<(image::RgbaImage, b
                     per = (d as f32 / notches as f32).max(1.0);
                     notches = ((h as f32 * 0.6 / per) as i32).clamp(1, 10);
                     tries = 0;
+                    grown(&st);
                 }
                 Step::Same | Step::Lost if tries == 0 => tries = 1,
                 Step::Same => break,
@@ -157,7 +207,10 @@ mod tests {
     fn scroll_live() {
         let v: Vec<i32> = std::env::var("SCROLL_AREA").unwrap().split(',').map(|s| s.parse().unwrap()).collect();
         let mon = capture::monitors().remove(0);
-        let (img, lost) = run(&mon, Rect { left: v[0], top: v[1], right: v[0] + v[2], bottom: v[1] + v[3] }, false).unwrap();
+        let area = Rect { left: v[0], top: v[1], right: v[0] + v[2], bottom: v[1] + v[3] };
+        let (img, lost) = run(&mon, area, false, &|st| preview(&mon, area, &thumb(&mon, st), (st.tail(1).width(), st.height()))).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        capture::grab_rect(&mon, mon.rect).unwrap().save(std::env::var("SCROLL_OUT").unwrap() + ".screen.png").unwrap();
         println!("{}x{} lost={lost}", img.width(), img.height());
         img.save(std::env::var("SCROLL_OUT").unwrap()).unwrap();
     }

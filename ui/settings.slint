@@ -404,7 +404,7 @@ component VideoPage inherits VerticalLayout {
             if Cfg.hl-clicks: Rectangle { x: 76px; y: 52px; width: 48px; height: 48px; border-radius: 24px; border-width: 2px; border-color: #ffb300; }
             Path { x: 99px; y: 75px; width: 12px; height: 17px; fill: white; stroke: black; stroke-width: 1px; commands: "M 0 0 L 0 15 L 4 11.5 L 6.5 17 L 9 16 L 6.5 10.5 L 11.5 10.5 Z"; }
             if Cfg.cam > 0: Rectangle {
-                property <length> d: Cfg.cam-size == 0 ? 34px : Cfg.cam-size == 1 ? 46px : 60px;
+                property <length> d: Cfg.cam-size == 0 ? 34px : Cfg.cam-size == 2 ? 60px : 46px;
                 x: parent.width - self.d - 10px; y: parent.height - self.d - 10px; width: self.d; height: self.d; border-radius: self.d / 2; background: Theme.accent;
                 animate d { duration: Theme.quick; }
                 Text { text: "\u{E77B}"; font-family: Theme.icons; font-size: parent.d * 0.4; color: Theme.on-accent; }
@@ -427,12 +427,13 @@ component VideoPage inherits VerticalLayout {
         VerticalLayout {
             Row {
                 title: "Камера";
-                hint: "Круг с камерой в углу записи, его можно перетащить.";
+                hint: "Стоит в углу записи, её можно перетащить.";
                 ComboBox { options: Cfg.cam-options; selected: Cfg.cam; chosen(i) => { Cfg.cam = i; Cfg.changed(); } }
             }
             if Cfg.cam > 0: Sep {}
             if Cfg.cam > 0: Row {
-                title: "Размер круга"; indent: 20px;
+                title: "Размер"; indent: 20px;
+                hint: "Во время записи — колёсиком или за край. Двойной щелчок меняет форму: круг, квадрат, весь кадр.";
                 Segmented {
                     options: ["S", "M", "L"];
                     segment-width: 48px;

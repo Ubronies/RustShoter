@@ -48,6 +48,8 @@ struct Inner {
     mic_muted: bool,
     mic_level: f32,
     sys_level: f32,
+    /// на ходу выбрали другие микрофон и звук компьютера
+    sources: Option<(Option<String>, Option<String>)>,
     error: Option<String>,
 }
 
@@ -168,7 +170,7 @@ impl Recording {
         .map_err(|e| format!("кодировщик: {e}"))?;
         let inner = Arc::new(Mutex::new(Inner {
             enc: Some(enc), clock: Clock::new(0), t0: Instant::now(), last: None,
-            audio_sent: 0, mic_muted: false, mic_level: 0.0, sys_level: 0.0, error: None,
+            audio_sent: 0, mic_muted: false, mic_level: 0.0, sys_level: 0.0, sources: None, error: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut warnings = Vec::new();
@@ -222,6 +224,8 @@ impl Recording {
     }
     pub fn paused(&self) -> bool { self.inner.lock().unwrap().clock.paused() }
     pub fn set_mic_muted(&self, m: bool) { self.inner.lock().unwrap().mic_muted = m; }
+    /// Сменить микрофон и звук компьютера, не прерывая запись (если она началась со звуком).
+    pub fn set_sources(&self, mic: Option<String>, sys: Option<String>) { self.inner.lock().unwrap().sources = Some((mic, sys)); }
     pub fn mic_level(&self) -> f32 { self.inner.lock().unwrap().mic_level }
     pub fn sys_level(&self) -> f32 { self.inner.lock().unwrap().sys_level }
     /// Записанное время без пауз.
@@ -271,17 +275,19 @@ impl Drop for Recording {
 /// Поток звука: раз в 10 мс забирает накопленное у источников и отдаёт кодировщику ровно столько, сколько должны часы.
 fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Option<String>, tx: std::sync::mpsc::Sender<Vec<String>>) {
     let mut warn = Vec::new();
-    let mut open = |id: Option<String>, loopback: bool, what: &str| {
-        id.and_then(|id| audio::Source::start(&id, loopback).map_err(|e| warn.push(format!("{what}: {e}"))).ok())
-    };
-    let mut m = open(mic, false, "Микрофон");
-    let mut s = open(sys, true, "Системный звук");
+    let (mut m, mut s) = (audio::Slot::new(mic, false), audio::Slot::new(sys, true));
+    for (slot, what) in [(&mut m, "Микрофон"), (&mut s, "Системный звук")] {
+        if let Err(e) = slot.poll() { warn.push(format!("{what}: {e}")); }
+    }
     let _ = tx.send(warn);
     let (mut qm, mut qs) = (VecDeque::new(), VecDeque::new());
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
-        if let Some(m) = m.as_mut() { m.read(&mut qm); }
-        if let Some(s) = s.as_mut() { s.read(&mut qs); }
+        if let Some((mic, sys)) = inner.lock().unwrap().sources.take() { m.set(mic); s.set(sys); }
+        // не открылось — попробует ещё раз через полсекунды; пока на его месте тишина
+        let _ = (m.poll(), s.poll());
+        m.read(&mut qm);
+        s.read(&mut qs);
         let mut i = inner.lock().unwrap();
         // на паузе звук не копим: после «Продолжить» он не должен догонять
         if i.clock.paused() { qm.clear(); qs.clear(); continue; }
@@ -310,6 +316,27 @@ mod tests {
         std::fs::write(&p, b"ok").unwrap();
         assert_eq!(finish_or_cleanup(Ok(()), &p), Ok(p.clone()));
         assert!(p.exists());
+    }
+
+    /// Настоящая запись на 3 секунды со сменой источников: звуковая дорожка не короче видео и сбоев нет.
+    #[test]
+    #[ignore]
+    fn switch_sources_live() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings { mic: None, system_audio: Some(String::new()), camera: None, ..Settings::default() };
+        let mon = crate::capture::monitors().remove(0);
+        let r = Recording::start(&mon, (0, 0, 640, 480), &s, d.path().join("v.mp4")).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        std::thread::sleep(Duration::from_secs(1));
+        r.set_sources(None, None);
+        std::thread::sleep(Duration::from_secs(1));
+        r.set_sources(None, Some("пропавшее".into()));
+        std::thread::sleep(Duration::from_secs(1));
+        let (sent, total) = { let i = r.inner.lock().unwrap(); (i.audio_sent as f64 / audio::RATE as f64, i.clock.active(i.now()) as f64 / 1e7) };
+        assert!((total - sent).abs() < 0.2, "звук отстал: {sent} из {total} с");
+        let (p, warn) = r.stop().unwrap();
+        assert_eq!(warn, None);
+        assert!(std::fs::metadata(p).unwrap().len() > 1000);
     }
 
     #[test]

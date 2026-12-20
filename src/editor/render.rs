@@ -52,6 +52,40 @@ fn polyline(pts: &[Pt]) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
+/// Штрих от руки без дрожи: точки чаще 3 px прорежены, каждая подтянута к соседям не дальше 2 px
+/// (повороты и углы остаются на месте), между ними — кривые, а не отрезки.
+fn smooth(pts: &[Pt]) -> Vec<Pt> {
+    let Some((&first, &last)) = pts.first().zip(pts.last()) else { return Vec::new() };
+    let far = |a: Pt, b: Pt, d: f32| (a.x - b.x).hypot(a.y - b.y) >= d;
+    let mut raw = vec![first];
+    for &p in pts { if far(p, raw[raw.len() - 1], 3.0) { raw.push(p); } }
+    if raw.len() > 1 && !far(last, raw[raw.len() - 1], 3.0) { raw.pop(); }
+    if raw.len() == 1 && far(last, first, 0.5) || raw.len() > 1 { raw.push(last); }
+    let mut out = raw.clone();
+    for _ in 0..4 {
+        let prev = out.clone();
+        for i in 1..out.len().saturating_sub(1) {
+            let avg = |f: fn(&Pt) -> f32| (f(&prev[i - 1]) + 2.0 * f(&prev[i]) + f(&prev[i + 1])) / 4.0;
+            let (dx, dy) = (avg(|p| p.x) - raw[i].x, avg(|p| p.y) - raw[i].y);
+            let k = (2.0 / dx.hypot(dy).max(1e-6)).min(1.0);
+            out[i] = Pt { x: raw[i].x + dx * k, y: raw[i].y + dy * k };
+        }
+    }
+    out
+}
+
+fn freehand(pts: &[Pt]) -> Option<tiny_skia::Path> {
+    let p = smooth(pts);
+    if p.len() < 3 { return polyline(&p); }
+    let mut pb = PathBuilder::new();
+    pb.move_to(p[0].x, p[0].y);
+    for i in 1..p.len() - 1 {
+        let end = if i + 2 == p.len() { p[i + 1] } else { Pt { x: (p[i].x + p[i + 1].x) / 2.0, y: (p[i].y + p[i + 1].y) / 2.0 } };
+        pb.quad_to(p[i].x, p[i].y, end.x, end.y);
+    }
+    pb.finish()
+}
+
 /// Нарисовать фигуру поверх картинки.
 pub fn draw(pm: &mut Pixmap, s: &Shape) {
     let id = Transform::identity();
@@ -61,10 +95,10 @@ pub fn draw(pm: &mut Pixmap, s: &Shape) {
         }
         Shape::Arrow { a, b, w, color } => arrow(pm, *a, *b, *w, *color),
         Shape::Pen { pts, w, color } => {
-            if let Some(p) = polyline(pts) { pm.stroke_path(&p, &paint(*color, 255), &stroke(*w, LineCap::Round), id, None); }
+            if let Some(p) = freehand(pts) { pm.stroke_path(&p, &paint(*color, 255), &stroke(*w, LineCap::Round), id, None); }
         }
         Shape::Marker { pts, w, color } => {
-            if let Some(p) = polyline(pts) { pm.stroke_path(&p, &paint(*color, 0x66), &stroke(*w * 4.0, LineCap::Butt), id, None); }
+            if let Some(p) = freehand(pts) { pm.stroke_path(&p, &paint(*color, 0x66), &stroke(*w * 4.0, LineCap::Butt), id, None); }
         }
         Shape::Rect { a, b, w, color } => {
             if let Some(r) = rect(*a, *b) { pm.stroke_path(&PathBuilder::from_rect(r), &paint(*color, 255), &stroke(*w, LineCap::Square), id, None); }
@@ -266,6 +300,24 @@ mod tests {
         d.push(Shape::Line { a: pt(0.0, 0.0), b: pt(20.0, 20.0), w: 3.0, color: 0 });
         d.render();
         assert_eq!(d.base, before);
+    }
+
+    #[test]
+    fn freehand_loses_jitter_but_keeps_shape() {
+        // рука дрожит на ±1 px вдоль прямой
+        let wavy: Vec<Pt> = (0..40).map(|i| pt(i as f32 * 4.0, 50.0 + if i % 2 == 0 { 1.0 } else { -1.0 })).collect();
+        let out = super::smooth(&wavy);
+        assert!(out[2..out.len() - 2].iter().all(|p| (p.y - 50.0).abs() < 0.3), "{out:?}");
+        assert_eq!((out[0], out[out.len() - 1]), (wavy[0], wavy[39]), "концы на месте");
+        // прямой угол не уезжает дальше 2 px, как бы редко ни шли точки
+        for step in [3.0, 40.0] {
+            let corner: Vec<Pt> = (0..=5).map(|i| pt(i as f32 * step, 0.0)).chain((1..=5).map(|i| pt(5.0 * step, i as f32 * step))).collect();
+            let at = pt(5.0 * step, 0.0);
+            assert!(super::smooth(&corner).iter().any(|p| (p.x - at.x).hypot(p.y - at.y) <= 2.01), "шаг {step}");
+        }
+        assert_eq!(super::smooth(&[pt(5.0, 5.0)]), vec![pt(5.0, 5.0)]);
+        assert_eq!(super::smooth(&[pt(5.0, 5.0), pt(7.0, 5.0)]), vec![pt(5.0, 5.0), pt(7.0, 5.0)]);
+        assert!(super::freehand(&[]).is_none());
     }
 
     #[test]

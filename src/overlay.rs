@@ -355,14 +355,24 @@ mod tests {
         ui.show().unwrap();
         let w = ui.window();
         let at = |x: f32, y: f32| LogicalPosition::new(x, y);
-        // белый край кружка-превью слева от цифры
-        let white = || { let b = crate::test_ui::render(400, 300); let p = b[100 * 400 + 90]; p[0] > 200 && p[1] > 200 };
+        // кружок стоит на 21 px правее и ниже курсора (радиус 16): берём белое слева от цифры
+        let white = || { let b = crate::test_ui::render(400, 300); let p = b[121 * 400 + 111]; p[0] > 200 && p[1] > 200 };
+        let got = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+        let g = got.clone();
+        ui.on_draw_begin(move |x, y| g.set((x, y)));
         w.dispatch_event(WindowEvent::PointerMoved { position: at(100.0, 100.0) });
         assert!(white(), "превью у курсора");
         w.dispatch_event(WindowEvent::PointerPressed { position: at(100.0, 100.0), button: PointerEventButton::Left });
         w.dispatch_event(WindowEvent::PointerReleased { position: at(100.0, 100.0), button: PointerEventButton::Left });
         assert!(!white(), "поставленный номер не закрыт превью следующего");
+        assert_eq!(got.get(), (121, 121), "номер ставится там, где был виден");
         w.dispatch_event(WindowEvent::PointerMoved { position: at(101.0, 100.0) });
         assert!(white(), "сдвинули мышь — превью вернулось");
+        ui.set_sel(PxRect { x: 0, y: 0, w: 220, h: 300 });
+        // у правого края рамки кружок переходит на другую сторону курсора и остаётся внутри
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(200.0, 100.0) });
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(200.0, 100.0), button: PointerEventButton::Left });
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(200.0, 100.0), button: PointerEventButton::Left });
+        assert_eq!(got.get(), (179, 121));
     }
 }

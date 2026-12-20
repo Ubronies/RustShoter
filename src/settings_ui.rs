@@ -107,6 +107,11 @@ fn device_choice(i: i32, ids: &[String]) -> Option<String> {
 const QUALITY: [VideoQuality; 5] = [VideoQuality::Hd720, VideoQuality::FullHd30, VideoQuality::FullHd60, VideoQuality::Qhd60, VideoQuality::Uhd60];
 const CAM_SIZE: [CamSize; 3] = [CamSize::S, CamSize::M, CamSize::L];
 
+/// Размер камеры поменяли мышью: в открытом окне настроек ни S, ни M, ни L больше не выбраны.
+pub fn cam_resized() {
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.global::<Cfg>().set_cam_size(-1); }
+}
+
 thread_local! {
     /// id устройств в порядке списков окна: микрофоны, выходы звука, камеры
     /// None — вкладку «Видео» ещё не открывали: списков нет, и `read` не трогает выбор устройств
@@ -162,7 +167,7 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_video_quality(QUALITY.iter().position(|q| *q == s.video_quality).unwrap_or(1) as i32);
     cfg.set_record_immediately(s.record_immediately);
     cfg.set_mute_warning(s.mute_warning);
-    cfg.set_cam_size(CAM_SIZE.iter().position(|c| *c == s.cam_size).unwrap_or(1) as i32);
+    cfg.set_cam_size(if s.cam_px > 0 { -1 } else { CAM_SIZE.iter().position(|c| *c == s.cam_size).unwrap_or(1) as i32 });
     cfg.set_hl_cursor(s.highlight_cursor);
     cfg.set_hl_clicks(s.highlight_clicks);
     cfg.set_video_dir(s.video_dir.to_string_lossy().as_ref().into());
@@ -190,7 +195,8 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.video_quality = QUALITY[cfg.get_video_quality().clamp(0, 4) as usize];
     s.record_immediately = cfg.get_record_immediately();
     s.mute_warning = cfg.get_mute_warning();
-    s.cam_size = CAM_SIZE[cfg.get_cam_size().clamp(0, 2) as usize];
+    // -1 — размер выставлен мышью на самом окне камеры
+    if let Some(c) = CAM_SIZE.get(cfg.get_cam_size() as usize) { (s.cam_size, s.cam_px) = (*c, 0); }
     s.highlight_cursor = cfg.get_hl_cursor();
     s.highlight_clicks = cfg.get_hl_clicks();
     DEVS.with(|d| {
@@ -614,18 +620,28 @@ mod tests {
             save(&format!("pick-{th}.png"), PICK_SIZE.0 as u32, PICK_SIZE.1 as u32);
             let r = crate::RecordPanel::new().unwrap();
             r.global::<Theme>().set_dark(dark);
+            r.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
             r.set_has_mic(true);
             r.set_has_sys(true);
             r.set_mic_level(0.6);
             r.set_sys_level(0.3);
             r.set_draw_ink(slint::Color::from_rgb_u8(0xe5, 0x48, 0x3b));
-            r.window().set_size(slint::PhysicalSize::new(336, 56));
+            r.window().set_size(slint::PhysicalSize::new(360, 56));
             r.show().unwrap();
-            save(&format!("rec-ready-{th}.png"), 336, 56);
+            save(&format!("rec-ready-{th}.png"), 360, 56);
             r.set_started(true);
             r.set_drawing(true);
-            r.window().set_size(slint::PhysicalSize::new(336, 98));
-            save(&format!("rec-draw-{th}.png"), 336, 98);
+            r.window().set_size(slint::PhysicalSize::new(360, 98));
+            save(&format!("rec-draw-{th}.png"), 360, 98);
+            r.set_drawing(false);
+            let row = |text: &str, head, on| crate::SourceRow { text: text.into(), head, on };
+            r.set_sources(slint::ModelRc::new(slint::VecModel::from(vec![
+                row("Микрофон", true, false), row("Выключен", false, false), row("По умолчанию", false, true), row("Гарнитура (USB Audio Device) с очень длинным именем", false, false),
+                row("Звук компьютера", true, false), row("Выключен", false, true), row("По умолчанию", false, false), row("Динамики (Realtek Audio)", false, false),
+            ])));
+            r.window().set_size(slint::PhysicalSize::new(360, 284));
+            save(&format!("rec-src-{th}.png"), 360, 284);
+            r.set_sources(Default::default());
             r.set_draw_only(true);
             r.window().set_size(slint::PhysicalSize::new(384, 56));
             save(&format!("draw-only-{th}.png"), 384, 56);

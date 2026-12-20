@@ -107,6 +107,45 @@ impl Drop for Source {
     }
 }
 
+/// Источник, который переживает смену устройств: «по умолчанию» идёт за Windows, вместо пропавшего
+/// берётся устройство по умолчанию, а когда выбранное вернётся — снова оно.
+pub struct Slot { want: Option<String>, loopback: bool, open: Option<(String, Source)>, checked: Option<std::time::Instant> }
+
+impl Slot {
+    pub fn new(want: Option<String>, loopback: bool) -> Slot { Slot { want, loopback, open: None, checked: None } }
+
+    pub fn set(&mut self, want: Option<String>) { (self.want, self.checked) = (want, None); }
+
+    /// Звать часто: сам проверяет устройство раз в полсекунды, а после обрыва — сразу.
+    pub fn poll(&mut self) -> Result<(), String> {
+        if self.open.as_ref().is_some_and(|(_, s)| s.client.is_none()) { (self.open, self.checked) = (None, None); }
+        if self.checked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) { return Ok(()); }
+        self.checked = Some(std::time::Instant::now());
+        let Some(want) = &self.want else { self.open = None; return Ok(()) };
+        let id = target(want, self.loopback).map_err(|e| e.message().to_string())?;
+        if self.open.as_ref().is_some_and(|(cur, _)| *cur == id) { return Ok(()); }
+        // прежний источник отпускаем, только когда новый открылся
+        self.open = Some((id.clone(), Source::start(&id, self.loopback)?));
+        Ok(())
+    }
+
+    pub fn read(&mut self, out: &mut impl Extend<f32>) { if let Some((_, s)) = &mut self.open { s.read(out); } }
+}
+
+/// id устройства, с которого сейчас писать: выбранное, если оно подключено, иначе — по умолчанию.
+fn target(want: &str, loopback: bool) -> windows::core::Result<String> {
+    let e = enumerator()?;
+    // SAFETY: COM-вызовы над живыми объектами; строку id освобождаем сами
+    unsafe {
+        let alive = |id: &str| e.GetDevice(PCWSTR(HSTRING::from(id).as_ptr())).and_then(|d| d.GetState()).is_ok_and(|s| s == DEVICE_STATE_ACTIVE);
+        if !want.is_empty() && alive(want) { return Ok(want.to_string()); }
+        let id = e.GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole)?.GetId()?;
+        let s = id.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(id.0 as _));
+        Ok(s)
+    }
+}
+
 /// Уровни микрофона и системного звука до начала записи: видно, что звук идёт.
 pub struct Meter { stop: Arc<AtomicBool>, levels: Arc<Mutex<(f32, f32)>> }
 
@@ -116,10 +155,10 @@ impl Meter {
         let m = Meter { stop: Arc::default(), levels: Arc::default() };
         let (stop, levels) = (m.stop.clone(), m.levels.clone());
         std::thread::spawn(move || {
-            let mut src = [(mic, false), (sys, true)].map(|(id, loopback)| id.and_then(|id| Source::start(&id, loopback).ok()));
+            let mut src = [Slot::new(mic, false), Slot::new(sys, true)];
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                let l = src.each_mut().map(|s| { let mut b = Vec::new(); if let Some(s) = s { s.read(&mut b); } super::mix::level(&b) });
+                let l = src.each_mut().map(|s| { let mut b = Vec::new(); let _ = s.poll(); s.read(&mut b); super::mix::level(&b) });
                 *levels.lock().unwrap() = (l[0], l[1]);
             }
         });
@@ -148,6 +187,33 @@ mod tests {
         let _ = ding.wait();
         println!("микрофон {}, система {}", top.0, top.1);
         assert!(top.1 > 0.01, "уровень системного звука не сдвинулся: {top:?}");
+    }
+
+    /// Настоящие устройства вывода: пропавшее заменяется устройством по умолчанию, смена и обрыв переоткрывают источник.
+    #[test]
+    #[ignore]
+    fn slot_survives_device_changes() {
+        std::thread::spawn(|| {
+            let mut s = super::Slot::new(Some("нет такого устройства".into()), true);
+            s.poll().unwrap();
+            let first = s.open.as_ref().expect("взято устройство по умолчанию").0.clone();
+            // обрыв: источник заглох — следующая же проверка открывает его снова
+            s.open.as_mut().unwrap().1.client = None;
+            s.poll().unwrap();
+            assert!(s.open.as_ref().unwrap().1.client.is_some());
+            for (id, name) in super::devices(false) {
+                s.set(Some(id.clone()));
+                s.poll().unwrap();
+                println!("{name}");
+                assert_eq!(s.open.as_ref().unwrap().0, id);
+            }
+            s.set(Some(String::new()));
+            s.poll().unwrap();
+            assert_eq!(s.open.as_ref().unwrap().0, first);
+            s.set(None);
+            s.poll().unwrap();
+            assert!(s.open.is_none());
+        }).join().unwrap();
     }
 
     /// Список устройств зовут из потока интерфейса: он не должен становиться MTA, иначе winit не создаст окно.

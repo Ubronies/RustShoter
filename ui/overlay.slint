@@ -302,7 +302,7 @@ export component Overlay inherits Window {
                         // поставленный номер не закрываем превью следующего, пока мышь не сдвинется
                         if root.tool == 7 { root.hold-x = mx; root.hold-y = my; }
                         root.drawing = true;
-                        root.draw-begin(mx, my);
+                        if root.tool == 7 { root.draw-begin(root.num-x, root.num-y); } else { root.draw-begin(mx, my); }
                         return;
                     }
                     if root.editing && root.locked { return; }
@@ -342,13 +342,18 @@ export component Overlay inherits Window {
         background: white; border-width: 2px; border-color: Theme.accent;
     }
 
-    // «Номер»: кружок со следующей цифрой едет за курсором — видно, что и где поставится
+    // «Номер»: кружок со следующей цифрой едет рядом с курсором — видно, что и где поставится
+    // кружок — сбоку от курсора, иначе крестик закрывает цифру; ставится там же, где виден. У правого и нижнего края — с другой стороны
+    property <int> num-r: 8 + 2 * root.thickness;
+    property <int> num-off: round(num-r * 0.7 + 10px / 1phx);
+    property <int> num-x: mx + (mx + num-off + num-r < sel.x + sel.w ? num-off : -num-off);
+    property <int> num-y: my + (my + num-off + num-r < sel.y + sel.h ? num-off : -num-off);
     property <int> hold-x: -1;
     property <int> hold-y: -1;
     if editing && tool == 7 && !(mx == hold-x && my == hold-y) && !picking && !texting && ta.has-hover && inside(mx, my): Rectangle {
-        property <length> r: (8 + 2 * root.thickness) * 1phx;
-        x: (mx + 0.5) * 1phx - r;
-        y: (my + 0.5) * 1phx - r;
+        property <length> r: root.num-r * 1phx;
+        x: (root.num-x + 0.5) * 1phx - r;
+        y: (root.num-y + 0.5) * 1phx - r;
         width: 2 * r;
         height: 2 * r;
         border-radius: r;
