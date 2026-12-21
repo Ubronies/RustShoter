@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- Сцены для картинок README: #order — страница заказа, #map — карта. Всё вымышленное.
+     Как снять — в НАЧНИ-ЗДЕСЬ.md, раздел «Картинки README». -->
+<html lang="ru">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 980px; height: 640px; overflow: hidden; position: relative; font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif; color: #1d2529;
+    background: radial-gradient(900px 620px at 88% 104%, #c98bd0 0%, #7d6fae 38%, transparent 72%), radial-gradient(800px 560px at 6% -4%, #3b8fb8 0%, transparent 70%), #1f3d58; }
+  .win { position: absolute; left: 92px; top: 40px; width: 796px; height: 560px; background: #fff; border-radius: 9px; overflow: hidden; }
+  .bar { height: 36px; background: #eef1f3; display: flex; align-items: center; padding: 0 14px; gap: 10px; font-size: 12px; color: #5b666c; }
+  .addr { flex: 1; height: 22px; border-radius: 11px; background: #fff; padding: 2px 12px; }
+  .bar i { width: 11px; height: 11px; border: 1.4px solid #7b868c; border-radius: 2px; } .bar i.min { height: 0; border-width: 1.4px 0 0; }
+  body:not(.order) .order-page, body:not(.map) .map-page { display: none; }
+
+  .order-page { padding: 26px 36px; display: grid; grid-template-columns: 1fr 262px; column-gap: 40px; }
+  h1 { font-size: 25px; font-weight: 600; letter-spacing: -.01em; grid-column: 1 / -1; margin-bottom: 14px; }
+  .item { display: flex; gap: 16px; align-items: center; padding: 11px 0; border-bottom: 1px solid #e3e7e9; }
+  .item svg { width: 62px; height: 62px; flex: none; border-radius: 8px; }
+  .item b { font-weight: 600; } .item span { color: #647077; font-size: 13px; } .item em { margin-left: auto; font-style: normal; font-weight: 600; }
+  h2 { font-size: 15px; font-weight: 600; margin: 22px 0 8px; }
+  dl { display: grid; grid-template-columns: 92px 1fr; row-gap: 7px; } dt { color: #647077; }
+  aside { background: #f4f6f7; border-radius: 10px; padding: 18px; height: 318px; }
+  aside h2 { margin: 0 0 12px; }
+  .sum { display: flex; justify-content: space-between; padding: 6px 0; } .sum.all { font-size: 19px; font-weight: 600; border-top: 1px solid #d9dfe2; margin-top: 10px; padding-top: 14px; }
+  .code { height: 34px; border: 1px solid #c6cfd3; border-radius: 6px; background: #fff; padding: 6px 11px; margin-bottom: 14px; display: flex; justify-content: space-between; } .code u { text-decoration: none; color: #2c8a55; }
+  .pay { height: 40px; border-radius: 7px; background: #23313a; color: #fff; display: grid; place-items: center; font-weight: 600; margin-top: 14px; }
+
+  .map-page { position: relative; height: 524px; } .map-page > svg:first-child { width: 796px; height: 524px; display: block; }
+  .cam { position: absolute; right: 20px; bottom: 92px; width: 118px; height: 118px; }
+  .card { position: absolute; left: 20px; top: 20px; width: 214px; background: #fff; border-radius: 9px; padding: 14px 16px; box-shadow: 0 2px 10px #1d252926; }
+  .card b { font-size: 16px; font-weight: 600; display: block; margin-bottom: 2px; } .card span { color: #647077; font-size: 13px; display: block; }
+</style>
+<script>addEventListener('DOMContentLoaded', () => document.body.className = location.hash.slice(1) || 'order')</script>
+<body>
+<div class="win">
+  <div class="bar"><div class="addr">primer.example</div><i class="min"></i><i></i></div>
+  <div class="order-page">
+    <h1>Оформление заказа</h1>
+    <div>
+      <div class="item">
+        <svg viewBox="0 0 62 62"><rect width="62" height="62" fill="#dfeaf0"/><path d="M20 26 26 13h10l6 13z" fill="#d9674e"/><path d="M31 26v20M22 48h18" stroke="#3a474e" stroke-width="3" stroke-linecap="round"/><path d="M22 27h18l6 12H16z" fill="#fff3c9" opacity=".85"/></svg>
+        <p><b>Лампа настольная</b><br><span>Красный абажур, 1 шт.</span></p><em>4 900 ₽</em></div>
+      <div class="item">
+        <svg viewBox="0 0 62 62"><rect width="62" height="62" fill="#ece6f1"/><path d="M14 24h34v7H14z" fill="#8a6fae"/><path d="M18 31l-3 19M44 31l3 19M20 40h22" stroke="#5d4a7a" stroke-width="3" stroke-linecap="round"/></svg>
+        <p><b>Табурет деревянный</b><br><span>Сиреневый, 1 шт.</span></p><em>3 500 ₽</em></div>
+      <h2>Доставка</h2>
+      <dl><dt>Когда</dt><dd>24 декабря, с 10 до 14</dd><dt>Кому</dt><dd>Анна Примерова</dd><dt>Телефон</dt><dd>+7 000 000-00-00</dd><dt>Адрес</dt><dd>Речная улица, 7, квартира 12</dd></dl>
+    </div>
+    <aside>
+      <h2>К оплате</h2>
+      <div class="code"><span>ЗИМА10</span><u>Принят</u></div>
+      <div class="sum"><span>Товары</span><span>8 400 ₽</span></div>
+      <div class="sum"><span>Скидка</span><span>0 ₽</span></div>
+      <div class="sum"><span>Доставка</span><span>350 ₽</span></div>
+      <div class="sum all"><span>Итого</span><span>8 750 ₽</span></div>
+      <div class="pay">Оплатить</div>
+    </aside>
+  </div>
+  <div class="map-page">
+    <svg viewBox="0 0 796 524">
+      <rect width="796" height="524" fill="#edf0ee"/>
+      <path d="M-20 420C130 380 210 470 350 420S560 250 820 300V560H-20z" fill="#a9d3e6"/>
+      <path d="M470 20h190l40 120-120 70-130-60z" fill="#c9e2c4"/>
+      <g fill="#dde2e0"><path d="M270 40h70v60h-70zM355 40h70v60h-70zM270 116h70v52h-70zM60 220h90v60H60zM166 220h84v60h-84zM60 296h90v64H60zM270 220h76v70h-76zM720 40h90v80h-90zM720 170h90v70h-90zM600 226h80v40h-80zM362 232h70v54h-70z"/></g>
+      <g fill="none" stroke="#fff" stroke-width="15" stroke-linecap="round"><path d="M-10 198H440L590 218 810 150M258-10V390M440-10V198L470 330M-10 374 258 300 480 210M700-10V280"/></g>
+      <g fill="none" stroke="#f6d58a" stroke-width="12"><path d="M-10 108H258L440 108 700 140 820 130"/></g>
+      <path d="M108 252 258 198H440L590 218 700 186V90" fill="none" stroke="#2b7fae" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="1 12"/>
+      <g><circle cx="108" cy="252" r="11" fill="#fff" stroke="#2b7fae" stroke-width="5"/><path d="M700 92c-14-18-20-26-20-37a20 20 0 0 1 40 0c0 11-6 19-20 37z" fill="#d9674e"/><circle cx="700" cy="55" r="7" fill="#fff"/></g>
+      <g font-size="12" fill="#5f6d6a"><text x="530" y="108">Сад на холме</text><text x="400" y="440" fill="#3f7690" font-style="italic">Тихая река</text><text x="300" y="192">Речная улица</text></g>
+    </svg>
+    <svg class="cam" viewBox="0 0 118 118"><clipPath id="c"><circle cx="59" cy="59" r="58"/></clipPath>
+      <g clip-path="url(#c)"><rect width="118" height="118" fill="#31566f"/><rect x="74" width="44" height="74" fill="#3d6884"/><path d="M12 122c0-30 20-41 47-41s47 11 47 41z" fill="#d9674e"/><path d="M50 66h18v18c0 6-18 6-18 0z" fill="#e2ab8c"/><ellipse cx="59" cy="51" rx="19" ry="23" fill="#f0bd9d"/><path d="M38 52c-3-25 8-33 22-33s25 9 20 33c-3-13-9-17-14-19-9 6-20 6-23 7-3 3-4 7-5 12z" fill="#3a2b32"/></g></svg>
+    <div class="card"><b>Доставка в пути</b><span>Приедет сегодня к 12:40</span></div>
+  </div>
+</div>
+</body>
+</html>

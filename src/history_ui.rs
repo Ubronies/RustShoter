@@ -12,6 +12,9 @@ thread_local! {
     static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Размер окна в логических px — как HistoryWindow в ui/history.slint: 20 снимков, 5 × 4.
+const SIZE: (f32, f32) = (940.0, 620.0);
+
 fn to_slint(img: &RgbaImage) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
 }
@@ -37,11 +40,13 @@ fn reload() {
     std::thread::spawn(move || {
         let paths = history::list_in(&history::dir());
         // миниатюры 2× от ячейки: чётко на экранах 150–200 %
-        let thumbs: Vec<Option<RgbaImage>> = paths.iter().map(|p| image::open(p).ok().map(|i| i.thumbnail(340, 236).to_rgba8())).collect();
+        let thumbs: Vec<Option<RgbaImage>> = paths.iter().map(|p| image::open(p).ok().map(|i| i.thumbnail(308, 172).to_rgba8())).collect();
+        let times: Vec<slint::SharedString> = paths.iter().map(|p| history::taken(p).into()).collect();
         let _ = slint::invoke_from_event_loop(move || {
             if GEN.with(|g| g.get()) != ticket { return; }
             let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
             let thumbs: Vec<Image> = thumbs.iter().map(|t| t.as_ref().map(to_slint).unwrap_or_default()).collect();
+            w.set_times(ModelRc::new(VecModel::from(times)));
             w.set_shots(ModelRc::new(VecModel::from(thumbs)));
             w.set_loading(false);
             PATHS.with(|p| *p.borrow_mut() = paths);
@@ -82,7 +87,12 @@ fn edit(img: RgbaImage) {
 
 pub fn show() {
     let w = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())).or_else(|| {
+        overlay::place_hidden();
         let w = HistoryWindow::new().ok()?;
+        let ww = w.as_weak();
+        w.on_minimize_clicked(move || if let Some(w) = ww.upgrade() { w.window().set_minimized(true); });
+        let ww = w.as_weak();
+        w.on_close_clicked(move || if let Some(w) = ww.upgrade() { let _ = w.hide(); });
         let ww = w.as_weak();
         w.on_copy(move |i| {
             let Some(w) = ww.upgrade() else { return };
@@ -113,18 +123,10 @@ pub fn show() {
         Some(w)
     });
     let Some(w) = w else { return };
-    let dark = settings_ui::ui_dark();
-    w.global::<Theme>().set_dark(dark);
-    w.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
-    w.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
-    w.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
+    settings_ui::dress(w.global::<Theme>());
     w.set_status("".into());
     reload();
-    let _ = w.show();
-    w.set_mica(settings_ui::window_chrome(w.window(), dark));
-    let _ = w.window().set_minimized(false);
-    // SAFETY: своё окно; право на передний план даёт клик по меню трея
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(overlay::hwnd_of(w.window()) as _) };
+    crate::frame::show(&w, SIZE);
 }
 
 #[cfg(test)]
@@ -146,11 +148,11 @@ mod tests {
     fn empty_history_shows_hint_and_thumbs_render() {
         crate::test_ui::init();
         let w = HistoryWindow::new().unwrap();
-        w.window().set_size(slint::PhysicalSize::new(800, 500));
+        w.window().set_size(slint::PhysicalSize::new(940, 620));
         w.show().unwrap();
-        let empty = crate::test_ui::render(800, 500);
+        let empty = crate::test_ui::render(940, 620);
         w.set_shots(ModelRc::new(VecModel::from(vec![to_slint(&RgbaImage::from_pixel(40, 30, image::Rgba([255, 0, 0, 255])))])));
-        let one = crate::test_ui::render(800, 500);
+        let one = crate::test_ui::render(940, 620);
         assert!(one.iter().any(|p| p[0] > 200 && p[1] < 50 && p[2] < 50), "миниатюра нарисована");
         assert_ne!(empty, one);
     }

@@ -1,5 +1,5 @@
-//! Окно настроек и панель у трея: значения туда-обратно, запись сочетаний, папка, тема по системе.
-use crate::{flow, overlay, tray, Cfg, PickPanel, SettingsWindow, Theme};
+//! Окно настроек: значения туда-обратно, запись сочетаний, папка, тема по системе.
+use crate::{flow, frame, overlay, tray, Cfg, HotkeyInfo, SettingsWindow, Theme};
 use rustshoter::filename::{self, NameCtx, PRESETS};
 use rustshoter::hotkeys::{self, Action};
 use rustshoter::settings::{AppTheme, CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
@@ -7,15 +7,26 @@ use rustshoter::winsys;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 
-/// Тёмные ли окна программы: выбор в «Общих», по умолчанию — как в Windows.
-pub fn ui_dark() -> bool {
+/// Размер окна в логических px — как SettingsWindow в ui/settings.slint.
+const SIZE: (f32, f32) = (940.0, 620.0);
+/// Разделы, номера — как `page` там же.
+const CAM_PAGE: i32 = 3;
+const PROGRAM_PAGE: i32 = 4;
+
+/// Тёмные ли окна программы: выбор в «Программе», по умолчанию — как в Windows.
+fn ui_dark() -> bool {
     match flow::settings().theme { AppTheme::Light => false, AppTheme::Dark => true, AppTheme::System => system_dark() }
 }
 
-pub fn ui_palette() -> i32 { flow::settings().palette.index() }
+/// Тема, движение и шрифты системы — в окно; каждое окно берёт их при показе.
+pub fn dress(t: Theme<'_>) {
+    t.set_dark(ui_dark());
+    t.set_motion(ui_motion());
+    t.set_win10(winsys::is_win10());
+}
 
 /// Windows animation preference. No registry writes or persistent setting changes.
-pub fn ui_motion() -> bool {
+fn ui_motion() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
     let mut enabled = 0i32;
     // SAFETY: this query writes one BOOL into the local output value.
@@ -33,21 +44,8 @@ fn system_dark() -> bool {
     light == 0
 }
 
-/// Тёмный заголовок окна и подложка Mica (Windows 11; на 10 атрибутов нет — ничего не меняется).
-pub fn window_chrome(w: &slint::Window, dark: bool) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    let h = overlay::hwnd_of(w);
-    if h == 0 { return false; }
-    let (dark, mica) = (dark as i32, 2i32);
-    // SAFETY: hwnd живой; DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_SYSTEMBACKDROP_TYPE = 38 (2 — Mica), значения по 4 байта
-    unsafe {
-        DwmSetWindowAttribute(h as _, 20, (&dark as *const i32).cast(), 4);
-        DwmSetWindowAttribute(h as _, 38, (&mica as *const i32).cast(), 4) == 0
-    }
-}
-
-/// «Ctrl+Shift+D» → «Ctrl + Shift + D»: так сочетание читается в поле настроек.
-fn spaced(k: &str) -> String { k.replace('+', " + ") }
+/// «Ctrl+Shift+D» → клавиши по одной.
+pub fn keycaps(k: &str) -> ModelRc<SharedString> { strings(k.split('+').filter(|p| !p.is_empty()).map(str::to_string)) }
 
 pub fn hotkey_list(h: &Hotkeys) -> [String; 8] {
     [h.region.clone(), h.window.clone(), h.monitor.clone(), h.desktop.clone(), h.record.clone(), h.pause.clone(), h.draw.clone(), h.scroll.clone()]
@@ -114,7 +112,7 @@ pub fn cam_resized() {
 
 thread_local! {
     /// id устройств в порядке списков окна: микрофоны, выходы звука, камеры
-    /// None — вкладку «Видео» ещё не открывали: списков нет, и `read` не трогает выбор устройств
+    /// None — раздел «Камера и звук» ещё не открывали: списков нет, и `read` не трогает выбор устройств
     static DEVS: std::cell::RefCell<Option<[Vec<String>; 3]>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -150,10 +148,7 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_check_updates(s.check_updates);
     cfg.set_gpu_render(s.gpu_render);
     cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
-    cfg.set_palette(s.palette.index());
     cfg.set_theme(s.theme as i32);
-    cfg.set_hotkeys(strings(hotkey_list(&s.hotkeys).map(|k| spaced(&k))));
-    cfg.set_default_hotkeys(strings(hotkey_list(&Hotkeys::default()).map(|k| spaced(&k))));
     cfg.set_mouse_shot(s.mouse_both_screenshot);
     cfg.set_mouse_video(s.mouse_both_video);
     cfg.set_also_save(s.also_save_file);
@@ -182,7 +177,6 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.check_updates = cfg.get_check_updates();
     s.gpu_render = cfg.get_gpu_render();
     s.tray_click = [TrayClick::ShowPanel, TrayClick::Region, TrayClick::Video][cfg.get_tray_click().clamp(0, 2) as usize];
-    s.palette = rustshoter::settings::Palette::from_index(cfg.get_palette());
     s.theme = [AppTheme::System, AppTheme::Light, AppTheme::Dark][cfg.get_theme().clamp(0, 2) as usize];
     s.mouse_both_screenshot = cfg.get_mouse_shot();
     s.mouse_both_video = cfg.get_mouse_video();
@@ -210,13 +204,20 @@ fn read(cfg: &Cfg, s: &mut Settings) {
 /// Действия в порядке полей окна (и `hotkey_list`).
 const ORDER: [Action; 8] = [Action::Region, Action::Window, Action::Monitor, Action::Desktop, Action::Record, Action::Pause, Action::Draw, Action::Scroll];
 
-/// Зарегистрировать хоткеи из текущих настроек; ошибки — под полями.
+/// Сочетания для окна; `errors` — по местам `hotkey_list`.
+pub fn hotkey_model(h: &Hotkeys, errors: &[String; 8]) -> ModelRc<HotkeyInfo> {
+    let rows: Vec<HotkeyInfo> = hotkey_list(h).iter().zip(hotkey_list(&Hotkeys::default())).zip(errors).map(|((k, default), e)| HotkeyInfo {
+        keys: keycaps(k), error: e.into(), reset: if *k == default { "".into() } else { default.into() },
+    }).collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// Зарегистрировать хоткеи из текущих настроек и показать их; ошибки — под названиями.
 fn apply_hotkeys(cfg: &Cfg) {
     let s = flow::settings();
     let res = crate::apply_hotkeys(&s);
-    cfg.set_hotkey_errors(strings(ORDER.iter().map(|a| {
-        res.iter().find(|(x, _)| x == a).and_then(|(_, r)| r.as_ref().err().cloned()).unwrap_or_default()
-    })));
+    let errors = ORDER.map(|a| res.iter().find(|(x, _)| *x == a).and_then(|(_, r)| r.as_ref().err().cloned()).unwrap_or_default());
+    cfg.set_hotkeys(hotkey_model(&s.hotkeys, &errors));
 }
 
 fn pick_folder(owner: isize, start: &std::path::Path) -> Option<PathBuf> {
@@ -261,14 +262,8 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
             if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShoter", &format!("Автозапуск: {e}")); }
         }
         if now.silent != before.silent { tray::set_silent(now.silent); }
-        if now.theme != before.theme || now.palette != before.palette {
-            // окно настроек — сразу; остальные окна берут тему при следующем показе
-            let dark = ui_dark();
-            w.global::<Theme>().set_dark(dark);
-            w.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
-            w.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
-            w.set_mica(window_chrome(w.window(), dark));
-        }
+        // окно настроек — сразу; остальные окна берут тему при следующем показе
+        if now.theme != before.theme { dress(w.global::<Theme>()); }
         if (now.mouse_both_screenshot, now.mouse_both_video) != (before.mouse_both_screenshot, before.mouse_both_video) { apply_hotkeys(&cfg); }
     });
     cfg.on_record_start(|_| hotkeys::unregister_all());
@@ -283,7 +278,6 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         let Some(c) = vk_of(&text).and_then(|vk| hotkeys::from_key_event(mods, vk)) else { return };
         flow::update(|s| *hotkey_slot(&mut s.hotkeys, i as usize) = hotkeys::format(&c));
         let cfg = w.global::<Cfg>();
-        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys).map(|k| spaced(&k))));
         cfg.set_recording(-1);
         apply_hotkeys(&cfg);
     });
@@ -291,17 +285,13 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     cfg.on_clear_hotkey(move |i| {
         let Some(w) = ww.upgrade() else { return };
         flow::update(|s| hotkey_slot(&mut s.hotkeys, i as usize).clear());
-        let cfg = w.global::<Cfg>();
-        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys).map(|k| spaced(&k))));
-        apply_hotkeys(&cfg);
+        apply_hotkeys(&w.global::<Cfg>());
     });
     let ww = w.as_weak();
     cfg.on_reset_hotkey(move |i| {
         let Some(w) = ww.upgrade() else { return };
         flow::update(|s| *hotkey_slot(&mut s.hotkeys, i as usize) = hotkey_list(&Hotkeys::default())[i as usize].clone());
-        let cfg = w.global::<Cfg>();
-        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys).map(|k| spaced(&k))));
-        apply_hotkeys(&cfg);
+        apply_hotkeys(&w.global::<Cfg>());
     });
     let ww = w.as_weak();
     cfg.on_browse_folder(move || {
@@ -373,9 +363,12 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let ww = w.as_weak();
     cfg.on_refresh_devices(move || { if let Some(w) = ww.upgrade() { refresh_devices(&w.global::<Cfg>(), &flow::settings()); } });
     cfg.on_find_updates(|| crate::update_ui::check(true));
-    cfg.on_banner_update(crate::update_ui::install_pending);
-    cfg.on_banner_browser(crate::update_ui::open_release_page);
-    cfg.on_banner_later(|| set_banner("", Banner::Offer));
+    cfg.on_install_update(crate::update_ui::install_pending);
+    cfg.on_open_release(crate::update_ui::open_release_page);
+    let ww = w.as_weak();
+    w.on_minimize_clicked(move || if let Some(w) = ww.upgrade() { w.window().set_minimized(true); });
+    let ww = w.as_weak();
+    w.on_close_clicked(move || if let Some(w) = ww.upgrade() { let _ = w.hide(); });
     cfg.on_open_url(|u| crate::actions::open(&u));
     SETTINGS.with(|s| *s.borrow_mut() = Some(w.as_weak()));
     cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
@@ -383,21 +376,14 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let ww = w.as_weak();
     let show: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
         let Some(w) = ww.upgrade() else { return };
-        let dark = ui_dark();
-        w.global::<Theme>().set_dark(dark);
-        w.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
-        w.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
-        w.global::<Theme>().set_win10(winsys::is_win10());
+        dress(w.global::<Theme>());
         let cfg = w.global::<Cfg>();
         fill(&cfg, &flow::settings());
-        if w.get_page() == 1 { refresh_devices(&cfg, &flow::settings()); }
+        if w.get_page() == CAM_PAGE { refresh_devices(&cfg, &flow::settings()); }
         cfg.set_prtscr_taken(winsys::snipping_prtscr_enabled() || cfg.get_prtscr_relogin());
-        let _ = w.show();
-        w.set_mica(window_chrome(w.window(), dark));
-        let _ = w.window().set_minimized(false);
-        // уже открытое окно show() не поднимает — повторный запуск или трей должны вынести его вперёд
-        // SAFETY: своё окно; право на передний план даёт трей или второй экземпляр (AllowSetForegroundWindow)
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(overlay::hwnd_of(w.window()) as _) };
+        // «Новее версии нет» — ответ на прошлую проверку, а не на сегодня
+        if cfg.get_update_kind() == Update::Idle as i32 { cfg.set_update_text("".into()); }
+        frame::show(&w, SIZE);
     });
     SHOW.with(|s| *s.borrow_mut() = Some(show.clone()));
     show
@@ -408,243 +394,200 @@ thread_local! {
     static SHOW: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Открыть настройки на «О программе».
+/// Открыть настройки на «Программе».
 pub fn show_about() {
-    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.set_page(2); }
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.set_page(PROGRAM_PAGE); }
     if let Some(f) = SHOW.with(|s| s.borrow().clone()) { f(); }
 }
 
-/// Что показывает полоска обновления сверху окна (номера — как `banner-kind` в settings.slint).
+/// Низ меню в окне настроек (номера — как `update-kind` в settings.slint).
 #[derive(Clone, Copy)]
-pub enum Banner { Offer = 0, Progress = 1, Failed = 2 }
+pub enum Update { Idle = 0, Checking = 1, Offer = 2, Loading = 3, Failed = 4 }
 
-/// Полоска обновления сверху окна настроек; пустой текст — уехать наверх.
-pub fn set_banner(text: &str, kind: Banner) {
-    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) {
-        let cfg = w.global::<Cfg>();
-        cfg.set_banner(text.into());
-        cfg.set_banner_kind(kind as i32);
-    }
-}
-
-/// Полоска загрузки обновления в «О программе»: доля 0..1, `None` — убрать.
-pub fn set_update_progress(p: Option<f32>) {
-    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.global::<Cfg>().set_update_progress(p.unwrap_or(-1.0)); }
-}
-
-/// Строка о проверке обновлений в «О программе». `true` — окно настроек сейчас на экране.
-pub fn set_update_status(text: &str, busy: bool) -> bool {
-    let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) else { return false };
+/// Показать состояние обновления; `progress` — доля скачанного.
+pub fn set_update(kind: Update, text: &str, progress: f32) {
+    let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) else { return };
     let cfg = w.global::<Cfg>();
-    cfg.set_update_status(text.into());
-    cfg.set_update_busy(busy);
-    w.window().is_visible()
-}
-
-thread_local! {
-    static PICK: std::cell::RefCell<Option<PickPanel>> = const { std::cell::RefCell::new(None) };
-    static PICK_TIMER: slint::Timer = slint::Timer::default();
-}
-
-/// Размер панели у трея в логических px — как PickPanel в settings.slint.
-const PICK_SIZE: (f32, f32) = (344.0, 182.0);
-
-/// Панель режимов у курсора (клик по трею). Закрывается, когда теряет фокус.
-/// Над курсором (трей обычно внизу), правым краем к курсору, целиком на мониторе.
-fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshoter::capture::Rect) -> (i32, i32) {
-    let x = (cur.0 - size.0).clamp(mon.left, mon.right - size.0);
-    let y = (cur.1 - size.1 - 12).clamp(mon.top, mon.bottom - size.1);
-    (x, y)
-}
-
-#[derive(Debug, PartialEq)]
-enum PickTick { Keep, Refocus, Hide }
-
-/// Когда прятать панель у трея: окно только что создано и фокус получает не сразу —
-/// прятать «потерю фокуса», которой ещё не было, нельзя (иначе первый клик по трею ничего не показывает).
-#[derive(Default)]
-struct PickFocus { seen: bool, tries: u32 }
-
-impl PickFocus {
-    fn tick(&mut self, focused: bool) -> PickTick {
-        if focused { self.seen = true; return PickTick::Keep; }
-        if self.seen { return PickTick::Hide; }
-        self.tries += 1;
-        // ~1 с без фокуса — окно так и не стало активным, клик мимо не поймать; прячем
-        if self.tries > 6 { PickTick::Hide } else { PickTick::Refocus }
-    }
-}
-
-pub fn show_pick_panel() {
-    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    // SAFETY: выходная структура
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
-    let m = rustshoter::capture::monitor_under_cursor();
-    let (w, h) = ((PICK_SIZE.0 * m.scale) as i32, (PICK_SIZE.1 * m.scale) as i32);
-    let (x, y) = panel_pos((pt.x, pt.y), (w, h), m.rect);
-    let p = PICK.with(|p| p.borrow().as_ref().map(|p| p.clone_strong())).or_else(|| {
-        overlay::place_next(x, y, w as u32, h as u32);
-        let p = PickPanel::new().ok()?;
-        p.on_pick(|i| {
-            hide_pick_panel();
-            let a = ORDER[i.clamp(0, 7) as usize];
-            // панель должна исчезнуть с экрана до снимка, иначе она попадает в кадр
-            slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a));
-        });
-        PICK.with(|c| *c.borrow_mut() = Some(p.clone_strong()));
-        Some(p)
-    });
-    let Some(p) = p else { return };
-    p.global::<Theme>().set_dark(ui_dark());
-    p.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
-    p.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
-    p.global::<Theme>().set_win10(winsys::is_win10());
-    p.set_keys(strings(hotkey_list(&flow::settings().hotkeys)));
-    // окно создаётся один раз — каждый показ у текущего курсора
-    p.window().set_position(slint::PhysicalPosition::new(x, y));
-    let _ = p.show();
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
-    // SAFETY: своё окно — на передний план, чтобы клик мимо снимал с него фокус
-    unsafe { SetForegroundWindow(overlay::hwnd_of(p.window()) as _) };
-    // фокус ушёл — прячем (у окна Slint нет события «потерял фокус»)
-    let (pw, mut st) = (p.as_weak(), PickFocus::default());
-    PICK_TIMER.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
-        let Some(p) = pw.upgrade() else { return };
-        // окно при первом показе получает hwnd не сразу — берём заново каждый раз
-        let h = overlay::hwnd_of(p.window());
-        // SAFETY: без аргументов
-        let fg = unsafe { GetForegroundWindow() } as isize;
-        match st.tick(h != 0 && fg == h) {
-            PickTick::Keep => {}
-            // SAFETY: своё окно
-            PickTick::Refocus => unsafe { SetForegroundWindow(h as _); },
-            PickTick::Hide => hide_pick_panel(),
-        }
-    }));
-}
-
-fn hide_pick_panel() {
-    PICK_TIMER.with(|t| t.stop());
-    PICK.with(|p| if let Some(p) = p.borrow().as_ref() { let _ = p.hide(); });
+    cfg.set_update_kind(kind as i32);
+    cfg.set_update_text(text.into());
+    cfg.set_update_progress(progress);
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    #[test]
-    fn pick_panel_stays_on_monitor() {
-        let mon = rustshoter::capture::Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
-        // обычный трей справа внизу — над курсором, правым краем к курсору
-        assert_eq!(panel_pos((1800, 1060), (300, 80), mon), (1500, 968));
-        // панель задач слева — не вылезает влево
-        assert_eq!(panel_pos((20, 1060), (300, 80), mon), (0, 968));
-        // панель задач сверху — под экраном не уходит вверх
-        assert_eq!(panel_pos((1800, 10), (300, 80), mon), (1500, 0));
-    }
-
-    #[test]
-    fn pick_panel_waits_for_focus_before_hiding() {
-        let mut st = PickFocus::default();
-        // только что создано: фокуса ещё нет — не прятать, а просить фокус снова
-        assert_eq!(st.tick(false), PickTick::Refocus);
-        assert_eq!(st.tick(false), PickTick::Refocus);
-        assert_eq!(st.tick(true), PickTick::Keep);
-        // фокус был и ушёл (клик мимо) — прятать
-        assert_eq!(st.tick(false), PickTick::Hide);
-        // фокус так и не пришёл — через несколько попыток всё-таки прятать
-        let mut st = PickFocus::default();
-        let n = (0..20).take_while(|_| st.tick(false) == PickTick::Refocus).count();
-        assert!(n >= 3 && n < 20, "{n}");
-    }
-
-    #[test]
-    fn long_page_scrolls_with_wheel() {
-        use slint::platform::WindowEvent;
+    /// Окно со всем, что в нём бывает: предупреждения, ошибки сочетаний, все зависимые строки.
+    pub fn full_window() -> SettingsWindow {
         crate::test_ui::init();
         let w = SettingsWindow::new().unwrap();
-        w.window().set_size(slint::PhysicalSize::new(900, 640));
-        // как вживую: окно открылось на «Снимке», потом переход на длинную страницу «Видео»
+        w.window().set_size(slint::PhysicalSize::new(940, 620));
+        w.global::<Theme>().set_motion(false); // иначе кадр застаёт начало анимации
+        w.global::<Theme>().set_win10(winsys::is_win10());
+        let cfg = w.global::<Cfg>();
+        let mut keys = Hotkeys::default();
+        keys.window = "Ctrl+Alt+W".into();
+        cfg.set_hotkeys(hotkey_model(&keys, &Default::default()));
+        cfg.set_version(env!("CARGO_PKG_VERSION").into());
+        cfg.set_cam(1);
+        cfg.set_cam_options(strings(["Не подключена".to_string(), "HD Webcam".to_string()]));
+        cfg.set_cam_size(1);
+        for set in [Cfg::set_mic_options, Cfg::set_sys_options] { set(&cfg, strings(["Выключено", "По умолчанию"].map(str::to_string))); }
+        cfg.set_mic(1);
+        cfg.set_hl_cursor(true);
+        cfg.set_admin_member(true);
+        cfg.set_admin_start(true);
+        cfg.set_also_save(true);
+        cfg.set_check_updates(true);
+        cfg.set_video_quality(2);
+        cfg.on_preview_name(|_| "2026-12-21 10-42-05.png".into());
+        cfg.on_preview_video(|_| "2026-12-21 10-42-05.mp4".into());
+        cfg.set_shots_dir(r"C:\Users\User\Pictures\RustShoter".into());
+        cfg.set_video_dir(r"C:\Users\User\Videos\RustShoter".into());
         w.show().unwrap();
-        crate::test_ui::render(900, 640);
-        w.set_page(1);
-        // наведение — до первого снимка: подсветка под мышью не должна сойти за прокрутку
-        w.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(500.0, 300.0) });
-        let before = crate::test_ui::render(900, 640);
-        w.window().dispatch_event(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(500.0, 300.0), delta_x: 0.0, delta_y: -200.0 });
-        assert!(crate::test_ui::render(900, 640) != before, "страница не прокрутилась");
+        w
     }
 
-    /// Снимки страниц настроек для глаза: `cargo test --release --lib -- --ignored settings_shots`, PNG в %TEMP%\rustshoter-shots.
+    #[test]
+    fn every_page_fits() {
+        let w = full_window();
+        let cfg = w.global::<Cfg>();
+        cfg.set_format(1);
+        cfg.set_prtscr_taken(true);
+        cfg.set_hotkeys(hotkey_model(&Hotkeys::default(), &std::array::from_fn(|_| "Сочетание занято другой программой, выберите другое".to_string())));
+        cfg.set_update_kind(Update::Failed as i32);
+        cfg.set_update_text("Не обновилось: соединение разорвано на середине, файл скачан не полностью. Попробуйте ещё раз".into());
+        for page in 0..5 {
+            w.set_page(page);
+            crate::test_ui::render(940, 620);
+            assert!(w.get_fits(), "раздел {page} не помещается");
+        }
+        // сама мерка работает: лишнее она замечает
+        cfg.set_update_text("слово ".repeat(400).into());
+        crate::test_ui::render(940, 620);
+        assert!(!w.get_fits());
+    }
+
+    #[test]
+    fn own_update_check_is_silent() {
+        use rustshoter::update::Release;
+        let w = full_window();
+        SETTINGS.with(|s| *s.borrow_mut() = Some(w.as_weak()));
+        let state = || { let c = w.global::<Cfg>(); (c.get_update_kind(), c.get_update_text().to_string()) };
+        let release = |v: &str| Release { version: v.into(), exe_url: Some("https://example.com/RustShoter.exe".into()) };
+        // сама проверила: нет сети, нет выпуска, версия та же — в окне ничего
+        for r in [Err("нет сети".to_string()), Ok(None), Ok(Some(release(env!("CARGO_PKG_VERSION"))))] {
+            crate::update_ui::done(r, false);
+            assert_eq!(state(), (0, String::new()));
+        }
+        crate::update_ui::done(Ok(Some(release("99.0.0"))), false);
+        assert_eq!(state(), (Update::Offer as i32, "Вышла версия 99.0.0".into()));
+        // следующая проверка без сети найденное не прячет
+        crate::update_ui::done(Err("нет сети".into()), false);
+        assert_eq!(state().0, Update::Offer as i32);
+        // по кнопке отвечаем всегда
+        crate::update_ui::done(Ok(None), true);
+        assert_eq!(state(), (0, "Новее версии нет".into()));
+    }
+
+    #[test]
+    fn logo_clicks_show_easter_egg() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let w = full_window();
+        let before = crate::test_ui::render(940, 620);
+        let position = slint::LogicalPosition::new(22.0, 17.0);
+        for _ in 0..7 {
+            w.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            w.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        }
+        assert!(crate::test_ui::render(940, 620) != before);
+    }
+
+    /// Снимки окон для глаза: `cargo test --bin rustshoter -- --ignored settings_shots`, PNG в %TEMP%\rustshoter-shots.
     #[test]
     #[ignore]
     fn settings_shots() {
-        crate::test_ui::init();
+        use slint::platform::{PointerEventButton, WindowEvent};
         let dir = std::env::temp_dir().join("rustshoter-shots");
         std::fs::create_dir_all(&dir).unwrap();
-        let w = SettingsWindow::new().unwrap();
-        w.window().set_size(slint::PhysicalSize::new(980, 700));
-        // как вживую: сочетания по умолчанию, одно изменено, сохранение в файл включено
-        let cfg = w.global::<Cfg>();
-        let mut keys = hotkey_list(&Hotkeys::default());
-        cfg.set_default_hotkeys(strings(keys.clone().map(|k| spaced(&k))));
-        keys[1] = "Ctrl+Alt+W".into();
-        cfg.set_hotkeys(strings(keys.map(|k| spaced(&k))));
-        cfg.set_version(env!("CARGO_PKG_VERSION").into());
-        cfg.set_cam(1);
-        cfg.set_hl_cursor(true);
-        cfg.set_hl_clicks(true);
-        cfg.set_admin_member(true);
-        cfg.set_also_save(true);
-        w.global::<Theme>().set_motion(false); // иначе кадр застаёт начало анимации
-        w.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
-        cfg.set_shots_dir(r"C:\Users\User\Pictures\RustShoter".into());
-        w.show().unwrap();
-        for dark in [true, false] {
-            w.global::<Theme>().set_dark(dark);
-            for page in 0..3 {
-                w.set_page(page);
-                let px: Vec<u8> = crate::test_ui::render(980, 700).concat();
-                let name = format!("p{page}-{}.png", if dark { "dark" } else { "light" });
-                image::RgbaImage::from_raw(980, 700, px).unwrap().save(dir.join(name)).unwrap();
-            }
-        }
         let save = |name: &str, w: u32, h: u32| image::RgbaImage::from_raw(w, h, crate::test_ui::render(w, h).concat()).unwrap().save(dir.join(name)).unwrap();
-        for dark in [true, false] {
-            let th = if dark { "dark" } else { "light" };
-            let p = PickPanel::new().unwrap();
-            p.window().set_size(slint::PhysicalSize::new(PICK_SIZE.0 as u32, PICK_SIZE.1 as u32));
-            p.global::<Theme>().set_dark(dark);
-            p.set_keys(strings(hotkey_list(&Hotkeys::default())));
-            p.show().unwrap();
-            save(&format!("pick-{th}.png"), PICK_SIZE.0 as u32, PICK_SIZE.1 as u32);
+        let w = full_window();
+        for (dark, th) in [(true, "dark"), (false, "light")] {
+            w.global::<Theme>().set_dark(dark);
+            for page in 0..5 { w.set_page(page); save(&format!("p{page}-{th}.png"), 940, 620); }
+        }
+        w.set_page(1);
+        crate::test_ui::render(940, 620);
+        let press = |x, y| {
+            let position = slint::LogicalPosition::new(x, y);
+            for e in [WindowEvent::PointerPressed { position, button: PointerEventButton::Left }, WindowEvent::PointerReleased { position, button: PointerEventButton::Left }] { w.window().dispatch_event(e); }
+        };
+        press(863.0, 242.0);
+        save("p1-name.png", 940, 620);
+        // «Отмена» в диалоге
+        press(570.0, 480.0);
+        w.set_page(0);
+        w.global::<Cfg>().set_prtscr_taken(true);
+        w.global::<Cfg>().set_update_kind(Update::Offer as i32);
+        w.global::<Cfg>().set_update_text("Вышла версия 0.7.1".into());
+        save("p0-offer.png", 940, 620);
+        let o = crate::Overlay::new().unwrap();
+        o.window().set_size(slint::PhysicalSize::new(1100, 640));
+        o.global::<Theme>().set_dark(true);
+        o.global::<Theme>().set_win10(winsys::is_win10());
+        let mut b = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1100, 640);
+        b.make_mut_slice().fill(slint::Rgba8Pixel::new(205, 215, 225, 255));
+        o.set_shot(slint::Image::from_rgba8(b));
+        o.set_sel(crate::PxRect { x: 200, y: 120, w: 640, h: 380 });
+        o.set_has_sel(true);
+        o.set_done(true);
+        o.set_editing(true);
+        o.set_tool(2);
+        o.show().unwrap();
+        save("editor.png", 1100, 640);
+        for (dark, th) in [(true, "dark"), (false, "light")] {
+            for full in [false, true] {
+                let p = crate::TrayPanel::new().unwrap();
+                p.global::<Theme>().set_dark(dark);
+                p.global::<Theme>().set_win10(winsys::is_win10());
+                tray::set_can_install(true);
+                let h = crate::tray_panel::fill(&p, full).1 as u32;
+                p.set_current(1);
+                p.window().set_size(slint::PhysicalSize::new(344, h));
+                p.show().unwrap();
+                save(&format!("tray-{}-{th}.png", if full { "right" } else { "left" }), 344, h);
+            }
             let r = crate::RecordPanel::new().unwrap();
             r.global::<Theme>().set_dark(dark);
-            r.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
+            r.global::<Theme>().set_win10(winsys::is_win10());
             r.set_has_mic(true);
             r.set_has_sys(true);
             r.set_mic_level(0.6);
             r.set_sys_level(0.3);
             r.set_draw_ink(slint::Color::from_rgb_u8(0xe5, 0x48, 0x3b));
-            r.window().set_size(slint::PhysicalSize::new(360, 56));
             r.show().unwrap();
-            save(&format!("rec-ready-{th}.png"), 360, 56);
+            let save = |name: &str| {
+                let (w, h) = (r.get_need_w() as u32, r.get_need_h() as u32);
+                r.window().set_size(slint::PhysicalSize::new(w, h));
+                save(&format!("{name}-{th}.png"), w, h);
+            };
+            save("rec-ready");
             r.set_started(true);
             r.set_drawing(true);
-            r.window().set_size(slint::PhysicalSize::new(360, 98));
-            save(&format!("rec-draw-{th}.png"), 360, 98);
+            save("rec-draw");
             r.set_drawing(false);
+            r.set_time("1:02:05".into());
+            save("rec-started");
             let row = |text: &str, head, on| crate::SourceRow { text: text.into(), head, on };
             r.set_sources(slint::ModelRc::new(slint::VecModel::from(vec![
                 row("Микрофон", true, false), row("Выключен", false, false), row("По умолчанию", false, true), row("Гарнитура (USB Audio Device) с очень длинным именем", false, false),
                 row("Звук компьютера", true, false), row("Выключен", false, true), row("По умолчанию", false, false), row("Динамики (Realtek Audio)", false, false),
             ])));
-            r.window().set_size(slint::PhysicalSize::new(360, 284));
-            save(&format!("rec-src-{th}.png"), 360, 284);
+            save("rec-src");
             r.set_sources(Default::default());
+            r.set_started(false);
             r.set_draw_only(true);
-            r.window().set_size(slint::PhysicalSize::new(384, 56));
-            save(&format!("draw-only-{th}.png"), 384, 56);
+            save("draw-only");
         }
     }
 
@@ -669,6 +612,18 @@ mod tests {
         for i in 0..4 { assert_eq!(device_index(&device_choice(i, &ids), &ids), i); }
         assert_eq!(device_choice(1, &ids), Some(String::new()));
         assert_eq!(device_choice(2, &ids), Some("mic-a".into()));
+    }
+
+    #[test]
+    fn keycaps_and_reset() {
+        let mut h = Hotkeys::default();
+        h.window = "Ctrl+Alt+W".into();
+        let m = hotkey_model(&h, &Default::default());
+        let get = |i| slint::Model::row_data(&m, i).unwrap();
+        assert_eq!(slint::Model::iter(&get(1).keys).collect::<Vec<_>>(), ["Ctrl", "Alt", "W"]);
+        assert_eq!(get(1).reset, hotkey_list(&Hotkeys::default())[1], "изменённое сочетание можно вернуть");
+        assert_eq!(get(0).reset, "", "по умолчанию — возвращать нечего");
+        assert_eq!(slint::Model::row_count(&keycaps("")), 0);
     }
 
     #[test]

@@ -1,8 +1,11 @@
-// Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
-import { ScrollView } from "std-widgets.slint";
+// Окно настроек: меню слева, строки справа. Размер один, и любой раздел помещается без прокрутки.
+// Всё применяется сразу, без «Сохранить».
 import { Theme } from "theme.slint";
 import { StudioIcons } from "studio-icons.slint";
-import { Label, Caption, Heading, Card, Toggle, Check, Button, ComboBox, Segmented, Slider, InfoBar, Field, Link, Press, FocusRing } from "controls.slint";
+import { Label, Caption, Heading, Icon, Edge, TitleBar, Keycaps, Toggle, Button, ComboBox, Slider, InfoBar, Field, Link, Press, FocusRing } from "controls.slint";
+
+// Сочетание: клавиши по одной, что с ним не так и какое вернёт сброс ("" — менять нечего).
+export struct HotkeyInfo { keys: [string], error: string, reset: string }
 
 // Значения настроек: Rust пишет их при открытии и читает целиком на каждое `changed`.
 export global Cfg {
@@ -18,10 +21,8 @@ export global Cfg {
     // 0 — панель выбора, 1 — скриншот области, 2 — запись видео
     in-out property <int> tray-click;
     in-out property <int> theme;
-    in-out property <int> palette: 1;
     // Область, Окно, Экран, Все экраны, Видео, Пауза, Рисование, Прокрутка
-    in-out property <[string]> hotkeys;
-    in property <[string]> hotkey-errors;
+    in property <[HotkeyInfo]> hotkeys;
     // какое поле сейчас записывает сочетание, -1 — ни одно
     in-out property <int> recording: -1;
     in-out property <bool> mouse-shot;
@@ -71,22 +72,16 @@ export global Cfg {
     callback record-key(int, string, bool, bool, bool, bool);
     callback record-stop();
     callback clear-hotkey(int);
-    // вернуть сочетание по умолчанию; кнопка видна, только если сочетание изменено
-    in property <[string]> default-hotkeys;
+    // вернуть сочетание по умолчанию
     callback reset-hotkey(int);
     callback disable-snipping();
-    // О программе: проверка обновлений и ссылки на GitHub
-    in property <string> update-status;
-    in property <bool> update-busy;
-    // доля скачанного обновления; < 0 — полоски нет
-    in property <float> update-progress: -1;
+    // низ меню слева: 0 — обычный вид (text — итог проверки), 1 — проверяем, 2 — есть новая версия, 3 — качаем, 4 — ошибка
+    in property <int> update-kind;
+    in property <string> update-text;
+    in property <float> update-progress;
     callback find-updates();
-    // полоска обновления сверху окна: "" — спрятана; вид — 0 предложение, 1 загрузка, 2 ошибка
-    in property <string> banner;
-    in property <int> banner-kind;
-    callback banner-update();
-    callback banner-later();
-    callback banner-browser();
+    callback install-update();
+    callback open-release();
     callback open-url(string);
     callback set-name(string);
     pure callback preview-name(string) -> string;
@@ -98,416 +93,321 @@ component NavItem inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
     callback clicked();
-    height: 36px;
-    border-radius: 8px;
-    background: selected ? Theme.selected : t.has-hover ? Theme.subtle : transparent;
-    animate background { duration: Theme.quick; }
-    accessible-role: tab; accessible-label: text; accessible-checked: selected;
+    height: 38px;
+    border-radius: Theme.radius-control;
+    background: selected ? Theme.card : t.has-hover ? Theme.subtle : transparent;
+    accessible-role: tab; accessible-label: text; accessible-item-selected: selected;
     accessible-action-default => { root.clicked(); }
-    Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; animate height { duration: Theme.quick; } }
     HorizontalLayout {
-        padding-left: 14px;
+        padding-left: 12px;
         spacing: 12px;
-        VerticalLayout { alignment: center; Image { source: root.icon; width: 18px; height: 18px; } }
-        Label { text: root.text; }
+        Icon { source: root.icon; tint: root.selected ? Theme.accent : Theme.secondary; }
+        Label { text: root.text; color: root.selected ? Theme.text : Theme.secondary; }
     }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     key := Press { activate => { root.clicked(); } }
     FocusRing { show: key.has-focus; }
 }
 
-// Строка карточки: заголовок, пояснение и элемент управления справа.
+// Строка раздела: название, пояснение и элемент управления справа; от соседней сверху отделена чертой.
 component Row inherits Rectangle {
     in property <string> title;
     in property <string> hint;
-    in property <length> indent;
-    // Slint не растит строку под перенесённый текст внутри карточки: меряем сами по настоящей ширине колонки
-    min-height: max(48px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 18px);
+    in property <bool> bad;
+    in property <bool> first;
+    // Slint не растит строку под перенесённый текст: меряем сами по настоящей ширине колонки
+    min-height: max(44px, tl.preferred-height + (root.hint != "" ? m.preferred-height : 0px) + 9px);
     m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
+    if !first: Rectangle { y: 0; height: Theme.hair; background: Theme.line; }
     HorizontalLayout {
-        padding-left: 16px + root.indent;
-        padding-right: 16px;
-        padding-top: 9px;
-        padding-bottom: 9px;
         spacing: 16px;
         tc := VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            spacing: 2px;
             tl := Label { text: root.title; wrap: word-wrap; }
-            if root.hint != "": Caption { text: root.hint; }
+            if root.hint != "": Caption { text: root.hint; color: root.bad ? Theme.red : Theme.secondary; }
         }
         VerticalLayout { alignment: center; @children }
     }
 }
 
-component Sep inherits Rectangle { height: 1px; background: Theme.separator; }
-
-// Плашка сочетания без правки: мышиные сочетания не настраиваются
-component KeyChip inherits Rectangle {
-    in property <string> text;
-    height: 30px; width: kt.preferred-width + 24px;
-    border-radius: Theme.radius-control; background: Theme.subtle;
-    kt := Text { text: root.text; font-family: Theme.font; font-size: Theme.body; color: Theme.text; }
-}
-
-component Section inherits Text {
+component Group inherits Text {
     color: Theme.secondary;
     font-family: Theme.font;
-    font-size: 13px;
+    font-size: Theme.small;
     font-weight: 600;
-    height: self.preferred-height + 6px;
+    height: 34px;
     vertical-alignment: bottom;
 }
 
-component FieldButton inherits Rectangle {
+component KeyButton inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
     out property <bool> has-hover: ta.has-hover;
     callback clicked();
-    border-radius: 6px;
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.radius-control;
     background: ta.has-hover ? Theme.subtle-pressed : transparent;
     accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
-    Text { text: root.glyph; font-family: Theme.icons; font-size: root.glyph == "\u{E711}" ? 10px : 12px; color: Theme.secondary; }
+    Text { text: root.glyph; font-family: Theme.icons; font-size: 12px; color: Theme.secondary; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-// Поле сочетания клавиш: клик — «Нажмите сочетание…», крестик очищает, занятое — красная рамка.
-component HotkeyField inherits Rectangle {
-    in property <int> index;
-    in property <string> combo;
-    in property <string> error;
-    // на карточке режима: во всю ширину, подпись по центру, ↺ и × — при наведении
-    in property <bool> wide;
-    property <bool> hot: !recording && (!wide || t.has-hover || rs.has-hover || cl.has-hover);
-    property <bool> recording: Cfg.recording == index;
-    property <string> default: index < Cfg.default-hotkeys.length ? Cfg.default-hotkeys[index] : "";
-    height: 30px;
-    min-width: wide ? 0px : row.preferred-width;
-    max-width: wide ? 10000px : row.preferred-width;
-    border-radius: Theme.radius-control;
-    border-width: error != "" || recording ? 1px : 0px;
-    border-color: error != "" ? Theme.red : Theme.accent;
-    background: recording ? Theme.card : t.has-hover ? Theme.subtle-pressed : Theme.subtle;
-    animate background { duration: Theme.quick; }
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { Cfg.recording = root.index; fs.focus(); Cfg.record-start(root.index); }
-    }
-    if wide: Text {
-        // кнопки справа не закрывают подпись
-        x: 4px; width: parent.width - 8px - (root.hot ? rs.width + cl.width : 0px); height: 100%;
-        text: root.recording ? "Нажмите…" : root.combo == "" ? "Не задано" : root.combo;
-        font-family: Theme.font; font-size: 13px; overflow: elide;
-        horizontal-alignment: center; vertical-alignment: center;
-        color: root.recording || root.combo == "" ? Theme.tertiary : Theme.text;
-    }
-    row := HorizontalLayout {
-        alignment: end;
-        padding-left: root.wide ? 0px : 12px;
-        padding-right: 3px;
-        if !root.wide: Text {
-            vertical-alignment: center;
-            font-family: Theme.font;
-            font-size: Theme.body;
-            text: root.recording ? "Нажмите сочетание…" : root.combo == "" ? "Не задано" : root.combo;
-            color: root.recording || root.combo == "" ? Theme.tertiary : Theme.text;
-        }
-        if !root.wide: Rectangle { width: 6px; }
-        rs := FieldButton {
-            width: !root.recording && root.combo != root.default ? 26px : 0px; visible: root.hot && self.width > 0px;
-            glyph: "\u{E777}"; label: "Вернуть по умолчанию: " + root.default;
-            clicked => { Cfg.reset-hotkey(root.index); }
-        }
-        cl := FieldButton {
-            width: !root.recording && root.combo != "" ? 26px : 0px; visible: root.hot && self.width > 0px;
-            glyph: "\u{E711}"; label: "Очистить";
-            clicked => { Cfg.clear-hotkey(root.index); }
-        }
-    }
-    fs := FocusScope {
-        enabled: root.recording;
-        key-pressed(ev) => {
-            if ev.text == Key.Escape { Cfg.recording = -1; Cfg.record-stop(); return accept; }
-            Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
-            accept
-        }
-        // PrtScr Windows присылает только отпусканием
-        key-released(ev) => {
-            if ev.text == Key.SysReq && root.recording {
-                Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
-            }
-            accept
-        }
-        changed has-focus => { if !self.has-focus && root.recording { Cfg.recording = -1; Cfg.record-stop(); } }
-    }
-}
-
-// Мини-экран: два монитора, на левом окно; синяя рамка — что попадёт в снимок (доли от ширины и высоты).
-component Scene inherits Rectangle {
-    in property <float> fx;
-    in property <float> fy;
-    in property <float> fw;
-    in property <float> fh;
-    height: 84px; border-radius: 5px; clip: true; background: Theme.scene;
-    Rectangle { x: parent.width * 0.06; y: parent.height * 0.14; width: parent.width * 0.50; height: parent.height * 0.72; background: Theme.scene-screen; }
-    Rectangle { x: parent.width * 0.59; y: parent.height * 0.32; width: parent.width * 0.35; height: parent.height * 0.54; background: Theme.scene-screen; }
-    Rectangle { x: parent.width * 0.13; y: parent.height * 0.26; width: parent.width * 0.27; height: parent.height * 0.42; border-radius: 2px; background: Theme.scene-window; }
-    Rectangle { x: parent.width * root.fx; y: parent.height * root.fy; width: parent.width * root.fw; height: parent.height * root.fh; border-width: 2px; border-color: Theme.accent; }
-}
-
-component ModeCard inherits Card {
-    in property <string> name;
-    in property <int> index;
-    in property <float> fx;
-    in property <float> fy;
-    in property <float> fw;
-    in property <float> fh;
-    // все четыре — одной ширины, какой бы длины ни было сочетание
-    horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
-    VerticalLayout {
-        padding: 10px; spacing: 8px;
-        Scene { fx: root.fx; fy: root.fy; fw: root.fw; fh: root.fh; }
-        Heading { text: root.name; overflow: elide; }
-        HotkeyField {
-            wide: true; index: root.index;
-            combo: root.index < Cfg.hotkeys.length ? Cfg.hotkeys[root.index] : "";
-            error: root.index < Cfg.hotkey-errors.length ? Cfg.hotkey-errors[root.index] : "";
-        }
-    }
-}
-
+// Строка с сочетанием: щелчок по клавишам — «Нажмите сочетание…»; «вернуть» и «очистить» видны под мышью.
 component HotkeyRow inherits Row {
     in property <int> index;
     in property <string> about;
-    hint: index < Cfg.hotkey-errors.length && Cfg.hotkey-errors[index] != "" ? Cfg.hotkey-errors[index] : about;
-    HotkeyField {
-        index: root.index;
-        combo: root.index < Cfg.hotkeys.length ? Cfg.hotkeys[root.index] : "";
-        error: root.index < Cfg.hotkey-errors.length ? Cfg.hotkey-errors[root.index] : "";
+    property <HotkeyInfo> info: Cfg.hotkeys[index];
+    property <bool> recording: Cfg.recording == index;
+    property <bool> hot: !recording && (t.has-hover || fs.has-focus || rs.has-hover || cl.has-hover);
+    function start() { Cfg.recording = root.index; fs.focus(); Cfg.record-start(root.index); }
+    hint: info.error != "" ? info.error : about;
+    bad: info.error != "";
+    HorizontalLayout {
+        spacing: 2px;
+        rs := KeyButton {
+            visible: root.hot && root.info.reset != "";
+            glyph: "\u{E777}"; label: "Вернуть " + root.info.reset;
+            clicked => { Cfg.reset-hotkey(root.index); }
+        }
+        cl := KeyButton {
+            visible: root.hot && root.info.keys.length > 0;
+            glyph: "\u{E711}"; label: "Очистить";
+            clicked => { Cfg.clear-hotkey(root.index); }
+        }
+        Rectangle {
+            height: 30px;
+            width: max(80px, root.recording || root.info.keys.length == 0 ? word.preferred-width + (root.recording ? 20px : 0px) : caps.preferred-width);
+            border-radius: Theme.radius-control;
+            border-width: root.recording ? Theme.hair : 0px;
+            border-color: Theme.accent;
+            accessible-role: button;
+            accessible-label: root.title + ": сочетание клавиш";
+            accessible-action-default => { root.start(); }
+            t := TouchArea { mouse-cursor: pointer; clicked => { root.start(); } }
+            word := Text {
+                x: parent.width - self.width - (root.recording ? 10px : 0px);
+                visible: root.recording || root.info.keys.length == 0;
+                text: root.recording ? "Нажмите сочетание…" : "Не задано";
+                color: root.recording ? Theme.accent : Theme.secondary;
+                font-family: Theme.font; font-size: Theme.small;
+            }
+            caps := Keycaps { x: parent.width - self.width; width: self.preferred-width; visible: !root.recording; keys: root.info.keys; }
+            fs := FocusScope {
+                focus-on-click: false;
+                key-pressed(ev) => {
+                    if !root.recording {
+                        if ev.text == Key.Return || ev.text == Key.Space { root.start(); return accept; }
+                        return reject;
+                    }
+                    if ev.text == Key.Escape { Cfg.recording = -1; Cfg.record-stop(); return accept; }
+                    Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
+                    accept
+                }
+                // PrtScr Windows присылает только отпусканием
+                key-released(ev) => {
+                    if ev.text == Key.SysReq && root.recording {
+                        Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
+                    }
+                    accept
+                }
+                changed has-focus => { if !self.has-focus && root.recording { Cfg.recording = -1; Cfg.record-stop(); } }
+            }
+            FocusRing { show: fs.has-focus && !root.recording; x: -4px; width: parent.width + 8px; }
+        }
     }
-}
-
-component MouseRow inherits Row {
-    in property <string> keys;
-    in property <bool> on;
-    callback toggled(bool);
-    hint: "Зажать обе кнопки";
-    HorizontalLayout { spacing: 12px; KeyChip { text: root.keys; } VerticalLayout { alignment: center; Toggle { on: root.on; toggled(v) => { root.toggled(v); } } } }
 }
 
 component ShotsPage inherits VerticalLayout {
-    callback edit-name();
-    spacing: 8px;
     if Cfg.prtscr-taken: InfoBar {
-        level: "warning";
-        title: "PrtScr сейчас забирает Windows (Ножницы)";
-        detail: Cfg.prtscr-relogin ? "Отключено. Может понадобиться выйти из системы и войти снова." : "Пока это включено, RustShoter не получит клавишу PrtScr.";
+        title: "PrtScr сейчас забирают «Ножницы» Windows";
+        detail: Cfg.prtscr-relogin ? "Отключено. Если клавиша не заработала, выйдите из Windows и войдите снова" : "Пока это включено, RustShoter не получит клавишу";
         action: Cfg.prtscr-relogin ? "" : "Отключить";
         acted => { Cfg.disable-snipping(); }
     }
-    HorizontalLayout {
-        spacing: 12px;
-        ModeCard { name: "Область"; index: 0; fx: 0.20; fy: 0.36; fw: 0.28; fh: 0.38; }
-        ModeCard { name: "Окно"; index: 1; fx: 0.13; fy: 0.26; fw: 0.27; fh: 0.42; }
-        ModeCard { name: "Экран"; index: 2; fx: 0.06; fy: 0.14; fw: 0.50; fh: 0.72; }
-        ModeCard { name: "Все экраны"; index: 3; fx: 0.04; fy: 0.10; fw: 0.92; fh: 0.80; }
+    HotkeyRow { first: true; title: "Область"; index: 0; }
+    HotkeyRow { title: "Окно"; index: 1; }
+    HotkeyRow { title: "Экран"; index: 2; }
+    HotkeyRow { title: "Все экраны"; index: 3; }
+    HotkeyRow { title: "Снимок с прокруткой"; index: 7; about: "Страница станет одной длинной картинкой"; }
+    HotkeyRow { title: "Рисование на экране"; index: 6; about: "Фигуры и текст поверх всего, во время записи тоже"; }
+    Group { text: "При выделении"; }
+    Row {
+        first: true; title: "Снимать область мышью"; hint: "Зажать левую и правую кнопки";
+        Toggle { label: "Снимать область мышью"; on: Cfg.mouse-shot; toggled(v) => { Cfg.mouse-shot = v; Cfg.changed(); } }
     }
-    for e[i] in Cfg.hotkey-errors: VerticalLayout { if i < 4 && e != "": Caption { text: e; color: Theme.red; } }
-    Card {
-        HotkeyRow { title: "Снимок с прокруткой"; index: 7; about: "Выделите область — страница прокрутится сама и станет одной длинной картинкой."; }
+    Row {
+        title: "Запоминать выделенную область";
+        Toggle { label: "Запоминать выделенную область"; on: Cfg.remember-area; toggled(v) => { Cfg.remember-area = v; Cfg.changed(); } }
     }
-    Section { text: "После снимка"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Всегда открывать редактор";
-                hint: "Выключено — выделенная область сразу уходит в буфер.";
-                Toggle { on: Cfg.always-editor; toggled(v) => { Cfg.always-editor = v; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Сохранять на компьютер";
-                hint: "В буфер обмена снимок попадает всегда.";
-                Toggle { on: Cfg.also-save; toggled(v) => { Cfg.also-save = v; Cfg.changed(); } }
-            }
-            if Cfg.also-save: Sep {}
-            if Cfg.also-save: Row {
-                title: "Папка"; indent: 20px;
-                hint: Cfg.shots-dir;
-                HorizontalLayout { spacing: 8px;
-                    Button { text: "Открыть"; glyph: "\u{E838}"; clicked => { Cfg.open-folder(false); } }
-                    Button { text: "Обзор…"; clicked => { Cfg.browse-folder(); } }
-                }
-            }
-            if Cfg.also-save: Sep {}
-            if Cfg.also-save: Row {
-                title: "Имя файла"; indent: 20px;
-                hint: Cfg.preview-name(Cfg.shot-name);
-                Button { text: "Изменить…"; clicked => { root.edit-name(); } }
-            }
-            Sep {}
-            Row {
-                title: "Формат файла";
-                hint: "PNG — чёткий текст. JPEG — файл меньше. WebP открывается не везде.";
-                Segmented {
-                    options: ["PNG", "JPEG", "WebP"];
-                    segment-width: 64px;
-                    selected: Cfg.format;
-                    changed(i) => { Cfg.format = i; Cfg.changed(); }
-                }
-            }
-            if Cfg.format == 1: Sep {}
-            if Cfg.format == 1: Row {
-                title: "Качество JPEG: " + Cfg.jpeg-quality; indent: 20px;
-                Slider {
-                    width: 200px;
-                    minimum: 50; maximum: 100; step: 1;
-                    value: Cfg.jpeg-quality;
-                    moved(v) => { Cfg.jpeg-quality = round(v); }
-                    released(v) => { Cfg.jpeg-quality = round(v); Cfg.changed(); }
-                }
-            }
+    Row {
+        title: "Показывать курсор на снимке";
+        Toggle { label: "Показывать курсор на снимке"; on: Cfg.show-cursor; toggled(v) => { Cfg.show-cursor = v; Cfg.changed(); } }
+    }
+}
+
+component FilesPage inherits VerticalLayout {
+    callback edit-name();
+    Row {
+        first: true; title: "Всегда открывать редактор"; hint: "Выключено: выделенная область сразу уходит в буфер обмена";
+        Toggle { label: "Всегда открывать редактор"; on: Cfg.always-editor; toggled(v) => { Cfg.always-editor = v; Cfg.changed(); } }
+    }
+    Row {
+        title: "Сохранять на компьютер"; hint: "В буфер обмена снимок попадает всегда";
+        Toggle { label: "Сохранять на компьютер"; on: Cfg.also-save; toggled(v) => { Cfg.also-save = v; Cfg.changed(); } }
+    }
+    if Cfg.also-save: Row {
+        title: "Папка"; hint: Cfg.shots-dir;
+        HorizontalLayout { spacing: 8px;
+            Button { text: "Открыть"; clicked => { Cfg.open-folder(false); } }
+            Button { text: "Обзор"; clicked => { Cfg.browse-folder(); } }
         }
     }
-    Section { text: "При выделении"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Запоминать выделенную область";
-                Toggle { on: Cfg.remember-area; toggled(v) => { Cfg.remember-area = v; Cfg.changed(); } }
+    if Cfg.also-save: Row {
+        title: "Имя файла"; hint: Cfg.preview-name(Cfg.shot-name);
+        Button { text: "Изменить"; clicked => { root.edit-name(); } }
+    }
+    Row {
+        title: "Формат файла"; hint: "PNG: чёткий текст. JPEG: файл меньше. WebP открывается не везде";
+        ComboBox {
+            label: "Формат файла"; options: ["PNG", "JPEG", "WebP"]; selected: Cfg.format;
+            chosen(i) => { Cfg.format = i; Cfg.changed(); }
+        }
+    }
+    if Cfg.format == 1: Row {
+        title: "Качество JPEG";
+        HorizontalLayout { spacing: 12px;
+            Slider {
+                width: 200px; label: "Качество JPEG"; minimum: 50; maximum: 100; value: Cfg.jpeg-quality;
+                moved(v) => { Cfg.jpeg-quality = v; }
+                released(v) => { Cfg.changed(); }
             }
-            Sep {}
-            Row {
-                title: "Показывать курсор мыши на снимке";
-                Toggle { on: Cfg.show-cursor; toggled(v) => { Cfg.show-cursor = v; Cfg.changed(); } }
-            }
-            Sep {}
-            MouseRow { title: "Снимать область мышью"; keys: "ЛКМ + ПКМ"; on: Cfg.mouse-shot; toggled(v) => { Cfg.mouse-shot = v; Cfg.changed(); } }
-            Sep {}
-            HotkeyRow { title: "Рисование на экране"; index: 6; about: "Фигуры и текст поверх всего, во время записи тоже."; }
+            Label { width: 26px; text: Cfg.jpeg-quality; font-size: Theme.small; horizontal-alignment: right; }
         }
     }
 }
 
 component VideoPage inherits VerticalLayout {
     callback edit-name();
-    spacing: 8px;
+    HotkeyRow { first: true; title: "Запись видео"; index: 4; about: "Начать и остановить"; }
+    HotkeyRow { title: "Пауза записи"; index: 5; }
+    Row {
+        title: "Запись мышью"; hint: "Ctrl + Shift и обе кнопки";
+        Toggle { label: "Запись мышью"; on: Cfg.mouse-video; toggled(v) => { Cfg.mouse-video = v; Cfg.changed(); } }
+    }
+    Group { text: "Качество и файлы"; }
+    Row {
+        first: true; title: "Качество"; hint: "Область больше этого размера уменьшится";
+        ComboBox {
+            label: "Качество";
+            options: ["720p, 30 кадров", "1080p, 30 кадров", "1080p, 60 кадров", "1440p, 60 кадров", "4K, 60 кадров"];
+            selected: Cfg.video-quality;
+            chosen(i) => { Cfg.video-quality = i; Cfg.changed(); }
+        }
+    }
+    Row {
+        title: "Начинать сразу после выделения"; hint: "Выключено: сначала панель с кнопкой «Старт»";
+        Toggle { label: "Начинать сразу после выделения"; on: Cfg.record-immediately; toggled(v) => { Cfg.record-immediately = v; Cfg.changed(); } }
+    }
+    Row {
+        title: "Папка"; hint: Cfg.video-dir;
+        HorizontalLayout { spacing: 8px;
+            Button { text: "Открыть"; clicked => { Cfg.open-folder(true); } }
+            Button { text: "Обзор"; clicked => { Cfg.browse-video-folder(); } }
+        }
+    }
+    Row {
+        title: "Имя файла"; hint: Cfg.preview-video(Cfg.video-name);
+        Button { text: "Изменить"; clicked => { root.edit-name(); } }
+    }
+}
+
+component CamPage inherits VerticalLayout {
+    Row {
+        first: true; title: "Камера"; hint: "Стоит в углу записи, её можно перетащить";
+        ComboBox { label: "Камера"; options: Cfg.cam-options; selected: Cfg.cam; chosen(i) => { Cfg.cam = i; Cfg.changed(); } }
+    }
+    if Cfg.cam > 0: Row {
+        title: "Размер камеры"; hint: "Во время записи меняется колёсиком, двойной щелчок меняет форму";
+        // -1 — размер выставлен мышью на самом окне камеры
+        ComboBox {
+            label: "Размер камеры"; options: ["Маленькая", "Средняя", "Большая"]; other: "Свой"; selected: Cfg.cam-size;
+            chosen(i) => { Cfg.cam-size = i; Cfg.changed(); }
+        }
+    }
+    Row {
+        title: "Подсвечивать курсор";
+        Toggle { label: "Подсвечивать курсор"; on: Cfg.hl-cursor; toggled(v) => { Cfg.hl-cursor = v; Cfg.changed(); } }
+    }
+    Row {
+        title: "Показывать клики"; hint: "Расходящийся круг на каждое нажатие кнопки мыши";
+        Toggle { label: "Показывать клики"; on: Cfg.hl-clicks; toggled(v) => { Cfg.hl-clicks = v; Cfg.changed(); } }
+    }
+    Group { text: "Звук"; }
+    Row {
+        first: true; title: "Микрофон";
+        ComboBox { label: "Микрофон"; options: Cfg.mic-options; selected: Cfg.mic; chosen(i) => { Cfg.mic = i; Cfg.changed(); } }
+    }
+    Row {
+        title: "Звук компьютера"; hint: "То, что играет в колонках или наушниках";
+        ComboBox { label: "Звук компьютера"; options: Cfg.sys-options; selected: Cfg.sys; chosen(i) => { Cfg.sys = i; Cfg.changed(); } }
+    }
+    Row {
+        title: "Предупреждать о выключенном микрофоне"; hint: "Когда вы говорите, а микрофон выключен";
+        Toggle { label: "Предупреждать о выключенном микрофоне"; on: Cfg.mute-warning; toggled(v) => { Cfg.mute-warning = v; Cfg.changed(); } }
+    }
+}
+
+component ProgramPage inherits VerticalLayout {
+    Row {
+        first: true; title: "Запускать вместе с Windows";
+        Toggle { label: "Запускать вместе с Windows"; on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+    }
+    if Cfg.admin-member: Row {
+        title: "С правами администратора"; hint: "PrtScr работает и поверх окон, запущенных от администратора. Windows спросит один раз";
+        Toggle { label: "С правами администратора"; on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
+    }
+    Row {
+        title: "Клик по значку в трее";
+        ComboBox {
+            label: "Клик по значку в трее"; options: ["Панель выбора", "Снимок области", "Запись видео"]; selected: Cfg.tray-click;
+            chosen(i) => { Cfg.tray-click = i; Cfg.changed(); }
+        }
+    }
+    Row {
+        title: "Тема";
+        ComboBox {
+            label: "Тема"; options: ["Как в системе", "Светлая", "Тёмная"]; selected: Cfg.theme;
+            chosen(i) => { Cfg.theme = i; Cfg.changed(); }
+        }
+    }
+    Row {
+        title: "Отрисовка видеокартой"; hint: "Плавнее на 4K, но нужно 300 МБ памяти. Действует после перезапуска";
+        Toggle { label: "Отрисовка видеокартой"; on: Cfg.gpu-render; toggled(v) => { Cfg.gpu-render = v; Cfg.changed(); } }
+    }
+    Row {
+        title: "Тихий режим"; hint: "Снимок экрана сразу в буфер, без окон и уведомлений";
+        Toggle { label: "Тихий режим"; on: Cfg.silent; toggled(v) => { Cfg.silent = v; Cfg.changed(); } }
+    }
+    Row {
+        title: "Тихий режим сам включается в играх"; hint: "И в любой программе на весь экран";
+        Toggle { label: "Тихий режим сам включается в играх"; on: Cfg.silent-auto; toggled(v) => { Cfg.silent-auto = v; Cfg.changed(); } }
+    }
+    Row {
+        title: "Проверять обновления"; hint: "Без уведомлений: новая версия появится слева внизу этого окна";
+        Toggle { label: "Проверять обновления"; on: Cfg.check-updates; toggled(v) => { Cfg.check-updates = v; Cfg.changed(); } }
+    }
     HorizontalLayout {
-        spacing: 12px;
-        // что увидит зритель: камера, подсветка и клики — по настройкам ниже
-        Rectangle {
-            width: 220px; min-height: 152px; border-radius: 8px; clip: true; background: Theme.scene-screen;
-            accessible-role: image; accessible-label: "Пример кадра с выбранными настройками";
-            Rectangle { x: 30px; y: 34px; width: 124px; height: 84px; border-radius: 2px; background: Theme.scene-window; }
-            if Cfg.hl-cursor: Rectangle { x: 83px; y: 59px; width: 34px; height: 34px; border-radius: 17px; background: #ffd60a99; }
-            if Cfg.hl-clicks: Rectangle { x: 76px; y: 52px; width: 48px; height: 48px; border-radius: 24px; border-width: 2px; border-color: #ffb300; }
-            Path { x: 99px; y: 75px; width: 12px; height: 17px; fill: white; stroke: black; stroke-width: 1px; commands: "M 0 0 L 0 15 L 4 11.5 L 6.5 17 L 9 16 L 6.5 10.5 L 11.5 10.5 Z"; }
-            if Cfg.cam > 0: Rectangle {
-                property <length> d: Cfg.cam-size == 0 ? 34px : Cfg.cam-size == 2 ? 60px : 46px;
-                x: parent.width - self.d - 10px; y: parent.height - self.d - 10px; width: self.d; height: self.d; border-radius: self.d / 2; background: Theme.accent;
-                animate d { duration: Theme.quick; }
-                Text { text: "\u{E77B}"; font-family: Theme.icons; font-size: parent.d * 0.4; color: Theme.on-accent; }
-            }
-            Rectangle { x: 10px; y: 10px; width: rt.preferred-width + 14px; height: 20px; border-radius: 4px; background: #c42b1c; rt := Text { text: "00:12"; font-size: 12px; color: white; } }
+        height: 64px;
+        spacing: 22px;
+        HorizontalLayout {
+            spacing: 6px; horizontal-stretch: 1; alignment: start;
+            Caption { text: "Design by Rusty and Arronax. Made with Claude"; wrap: no-wrap; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Image { source: @image-url("assets/crab.svg"); width: 16px; height: 12px; } }
         }
-        Card {
-            horizontal-stretch: 1;
-            VerticalLayout {
-                HotkeyRow { title: "Запись видео"; index: 4; about: "Начать и остановить"; }
-                Sep {}
-                HotkeyRow { title: "Пауза записи"; index: 5; }
-                Sep {}
-                MouseRow { title: "Запись мышью"; keys: "Ctrl + Shift + ЛКМ + ПКМ"; on: Cfg.mouse-video; toggled(v) => { Cfg.mouse-video = v; Cfg.changed(); } }
-            }
-        }
-    }
-    Section { text: "В кадре"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Камера";
-                hint: "Стоит в углу записи, её можно перетащить.";
-                ComboBox { options: Cfg.cam-options; selected: Cfg.cam; chosen(i) => { Cfg.cam = i; Cfg.changed(); } }
-            }
-            if Cfg.cam > 0: Sep {}
-            if Cfg.cam > 0: Row {
-                title: "Размер"; indent: 20px;
-                hint: "Во время записи — колёсиком или за край. Двойной щелчок меняет форму: круг, квадрат, весь кадр.";
-                Segmented {
-                    options: ["S", "M", "L"];
-                    segment-width: 48px;
-                    selected: Cfg.cam-size;
-                    changed(i) => { Cfg.cam-size = i; Cfg.changed(); }
-                }
-            }
-            Sep {}
-            Row {
-                title: "Подсвечивать курсор";
-                Toggle { on: Cfg.hl-cursor; toggled(v) => { Cfg.hl-cursor = v; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Показывать клики";
-                hint: "Расходящийся круг на каждое нажатие кнопки мыши.";
-                Toggle { on: Cfg.hl-clicks; toggled(v) => { Cfg.hl-clicks = v; Cfg.changed(); } }
-            }
-        }
-    }
-    Section { text: "Звук"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Микрофон";
-                ComboBox { options: Cfg.mic-options; selected: Cfg.mic; chosen(i) => { Cfg.mic = i; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Звук компьютера";
-                hint: "То, что играет в колонках или наушниках.";
-                ComboBox { options: Cfg.sys-options; selected: Cfg.sys; chosen(i) => { Cfg.sys = i; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Предупреждать, если я говорю с выключенным микрофоном";
-                Toggle { on: Cfg.mute-warning; toggled(v) => { Cfg.mute-warning = v; Cfg.changed(); } }
-            }
-        }
-    }
-    Section { text: "Качество и сохранение"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Качество";
-                hint: "Больше область — уменьшается до этого размера. Выше качество — больше файл.";
-                ComboBox {
-                    options: ["720p, 30 кадров", "1080p, 30 кадров", "1080p, 60 кадров", "1440p, 60 кадров", "4K, 60 кадров"];
-                    selected: Cfg.video-quality;
-                    chosen(i) => { Cfg.video-quality = i; Cfg.changed(); }
-                }
-            }
-            Sep {}
-            Row {
-                title: "Начинать запись сразу после выделения";
-                hint: "Выключено — сначала панель с кнопкой «Старт».";
-                Toggle { on: Cfg.record-immediately; toggled(v) => { Cfg.record-immediately = v; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Папка";
-                hint: Cfg.video-dir;
-                HorizontalLayout { spacing: 8px;
-                    Button { text: "Открыть"; glyph: "\u{E838}"; clicked => { Cfg.open-folder(true); } }
-                    Button { text: "Обзор…"; clicked => { Cfg.browse-video-folder(); } }
-                }
-            }
-            Sep {}
-            Row {
-                title: "Имя файла";
-                hint: Cfg.preview-video(Cfg.video-name);
-                Button { text: "Изменить…"; clicked => { root.edit-name(); } }
-            }
-        }
+        VerticalLayout { alignment: center; Link { text: "Исходный код"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter"); } } }
+        VerticalLayout { alignment: center; Link { text: "Сообщить об ошибке"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new"); } } }
     }
 }
 
@@ -518,20 +418,22 @@ component NameDialog inherits Rectangle {
     in property <bool> video;
     callback done();
     property <string> bad: Cfg.bad-chars(template);
-    background: #00000066;
+    background: Theme.shade;
+    border-bottom-left-radius: Theme.radius;
+    border-bottom-right-radius: Theme.radius;
     TouchArea {}
-    Card {
-        width: min(560px, parent.width - 32px);
+    Rectangle {
+        width: 560px;
         height: dl.preferred-height;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        background: Theme.card;
+        border-radius: Theme.radius;
         dl := VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
-            Heading { text: "Имя файла"; font-size: Theme.display; }
+            padding: 24px;
+            spacing: 14px;
+            Heading { text: "Имя файла"; font-size: 18px; }
             ComboBox {
-                options: Cfg.preset-names;
-                selected: -1;
+                label: "Готовые варианты"; options: Cfg.preset-names; selected: -1; other: "Готовые варианты";
+                horizontal-stretch: 1;
                 chosen(i) => { root.template = Cfg.preset-templates[i]; f.text = root.template; }
             }
             f := Field {
@@ -539,20 +441,20 @@ component NameDialog inherits Rectangle {
                 edited(t) => { root.template = t; }
             }
             HorizontalLayout {
-                spacing: 6px;
+                spacing: 8px;
                 alignment: start;
                 for b in [
-                    { label: "+ Дата", ins: "{YYYY}-{MM}-{DD}" },
-                    { label: "+ Время", ins: "{hh}-{mm}-{ss}" },
-                    { label: "+ Номер", ins: "{n}" },
-                    { label: "+ Название окна", ins: "{w}" },
+                    { label: "Дата", ins: "{YYYY}-{MM}-{DD}" },
+                    { label: "Время", ins: "{hh}-{mm}-{ss}" },
+                    { label: "Номер", ins: "{n}" },
+                    { label: "Название окна", ins: "{w}" },
                 ]: Button {
                     text: b.label;
                     clicked => { root.template = root.template + (root.template == "" ? "" : " ") + b.ins; f.text = root.template; }
                 }
             }
             Caption {
-                text: root.bad != "" ? "Нельзя в имени файла: " + root.bad : "Пример: " + (root.video ? Cfg.preview-video(root.template) : Cfg.preview-name(root.template));
+                text: root.bad != "" ? "Нельзя в имени файла: " + root.bad : "Получится " + (root.video ? Cfg.preview-video(root.template) : Cfg.preview-name(root.template));
                 color: root.bad != "" ? Theme.red : Theme.secondary;
             }
             HorizontalLayout {
@@ -566,284 +468,130 @@ component NameDialog inherits Rectangle {
                 }
             }
         }
+        Edge {}
     }
 }
 
-component ProgramPage inherits VerticalLayout {
-    spacing: 8px;
-    Card {
+// Низ меню: версия и обновления. О новой версии программа говорит только здесь.
+component UpdateBox inherits VerticalLayout {
+    padding-left: 12px;
+    padding-right: 12px;
+    spacing: 5px;
+    if Cfg.update-kind >= 2: Rectangle {
+        border-radius: Theme.radius-control;
+        background: Theme.card;
         VerticalLayout {
-            Row {
-                title: "Запускать при старте Windows";
-                Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+            padding: 10px;
+            spacing: 8px;
+            Caption { text: Cfg.update-text; color: Cfg.update-kind == 4 ? Theme.red : Theme.text; }
+            if Cfg.update-kind == 2: Button { text: "Обновить"; primary: true; clicked => { Cfg.install-update(); } }
+            if Cfg.update-kind == 3: Rectangle {
+                height: 4px; border-radius: 2px; background: Theme.line;
+                Rectangle { x: 0; width: parent.width * clamp(Cfg.update-progress, 0, 1); border-radius: 2px; background: Theme.accent; }
             }
-            if Cfg.admin-member: Sep {}
-            if Cfg.admin-member: Row {
-                title: "Запускать с правами администратора";
-                hint: "Иначе PrtScr не срабатывает, пока активно окно программы, запущенной от администратора. Окно UAC — только один раз.";
-                Toggle { on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
-            }
-            Sep {}
-            Row {
-                title: "Клик по значку в трее";
-                ComboBox {
-                    options: ["Показать панель выбора", "Скриншот области", "Запись видео"];
-                    selected: Cfg.tray-click;
-                    chosen(i) => { Cfg.tray-click = i; Cfg.changed(); }
-                }
-            }
-            Sep {}
-            Row {
-                title: "Тема";
-                ComboBox {
-                    options: ["Как в системе", "Светлая", "Тёмная"];
-                    selected: Cfg.theme;
-                    chosen(i) => { Cfg.theme = i; Cfg.changed(); }
-                }
-            }
-            Sep {}
-            Row {
-                title: "Отрисовка видеокартой";
-                hint: "Плавнее выделение на 4K, но программа держит около 300 МБ памяти. Действует после перезапуска.";
-                Toggle { on: Cfg.gpu-render; toggled(v) => { Cfg.gpu-render = v; Cfg.changed(); } }
-            }
+            if Cfg.update-kind == 4: HorizontalLayout { alignment: start; Link { text: "Скачать на GitHub"; clicked => { Cfg.open-release(); } } }
         }
     }
-    Section { text: "Тихий режим"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Тихий режим";
-                hint: "Скриншот экрана сразу в буфер: без оверлея и уведомлений, полноэкранные игры не сворачиваются.";
-                Toggle { on: Cfg.silent; toggled(v) => { Cfg.silent = v; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Включать автоматически в полноэкранных приложениях";
-                indent: 20px;
-                Toggle { on: Cfg.silent-auto; toggled(v) => { Cfg.silent-auto = v; Cfg.changed(); } }
-            }
-        }
-    }
-    Section { text: "Обновления и сведения"; }
-    Card {
-        VerticalLayout {
-            Row {
-                title: "Проверять наличие обновлений";
-                Toggle { on: Cfg.check-updates; toggled(v) => { Cfg.check-updates = v; Cfg.changed(); } }
-            }
-            Sep {}
-            HorizontalLayout {
-                padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
-                VerticalLayout {
-                    alignment: center; spacing: 2px; horizontal-stretch: 1;
-                    Label { text: "RustShoter " + Cfg.version + ", лицензия MIT"; }
-                    HorizontalLayout {
-                        spacing: 5px; alignment: start;
-                        Text { text: "Design by Rusty and Arronax. Made with Claude"; font-family: Theme.font; font-size: 12px; color: Theme.secondary; }
-                        VerticalLayout { alignment: center; Image { source: @image-url("assets/crab.svg"); width: 16px; height: 12px; } }
-                    }
-                    if Cfg.update-status != "": Caption { text: Cfg.update-status; color: Theme.text; }
-                }
-                HorizontalLayout { spacing: 8px;
-                    Button { text: "Сообщить об ошибке"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new"); } }
-                    Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; primary: true; enabled: !Cfg.update-busy; clicked => { Cfg.find-updates(); } }
-                }
-            }
-            Sep {}
-            Row {
-                title: "Исходный код";
-                Link { text: "github.com/Ubronies/RustShoter"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter"); } }
-            }
-        }
+    if Cfg.update-kind == 0 && Cfg.update-text != "": Caption { text: Cfg.update-text; }
+    Caption { text: "Версия " + Cfg.version; }
+    if Cfg.update-kind != 2 && Cfg.update-kind != 3: HorizontalLayout {
+        alignment: start;
+        spacing: 7px;
+        Icon { source: StudioIcons.refresh; size: 14px; tint: Cfg.update-kind == 1 ? Theme.secondary : Theme.accent; }
+        Link { text: Cfg.update-kind == 1 ? "Проверяю…" : "Проверить обновления"; enabled: Cfg.update-kind != 1; clicked => { Cfg.find-updates(); } }
     }
 }
 
+// Размер повторён в src/settings_ui.rs (SIZE).
 export component SettingsWindow inherits Window {
-    title: "RustShoter — настройки";
+    title: "RustShoter";
     icon: @image-url("assets/logo.png");
-    preferred-width: 980px;
-    preferred-height: 700px;
-    min-width: 760px;
-    min-height: 480px;
-    // Mica видна сквозь прозрачный фон; без неё — своя подложка
-    in property <bool> mica;
-    background: mica ? transparent : Theme.backdrop;
+    no-frame: true;
+    background: transparent;
+    width: 940px;
+    height: 620px;
     default-font-family: Theme.font;
+    // 0 Снимок, 1 Сохранение, 2 Видео, 3 Камера и звук, 4 Программа
     in-out property <int> page;
+    callback minimize-clicked();
+    callback close-clicked();
+    // помещается ли раздел целиком: проверяет тест every_page_fits
+    out property <bool> fits: body.preferred-height <= content.height && menu.preferred-height <= content.height;
     property <bool> naming;
     property <bool> naming-video;
-    // пасхалка: семь щелчков по значку
+    // пасхалка: семь щелчков по значку в шапке
     property <int> clicks;
     property <bool> egg;
 
-    HorizontalLayout {
-        VerticalLayout {
-            width: 200px;
-            padding: 10px;
-            padding-top: 16px;
-            spacing: 4px;
-            HorizontalLayout {
-                padding: 6px;
-                padding-top: 0px;
-                padding-bottom: 14px;
-                spacing: 10px;
-                Rectangle {
-                    width: 32px; height: 32px;
-                    Image {
-                        source: StudioIcons.brand; width: 32px; height: 32px;
-                        // каждый щелчок — покачивание: чётные влево, нечётные вправо; седьмой — полный оборот
-                        transform-rotation: root.egg ? 360deg : Math.mod(root.clicks, 2) == 1 ? 12deg : root.clicks > 0 ? -12deg : 0deg;
-                        animate transform-rotation { duration: !Theme.motion ? 0ms : root.egg ? 600ms : Theme.quick; easing: ease-out; }
-                    }
-                    TouchArea { clicked => {
-                        root.clicks += 1;
-                        if root.clicks >= 7 { root.egg = true; root.clicks = 0; }
-                    } }
-                }
-                Heading { text: "RustShoter"; font-size: 17px; vertical-alignment: center; }
-            }
-            for n[i] in [
-                { g: StudioIcons.region, t: "Снимок" },
-                { g: StudioIcons.video, t: "Видео" },
-                { g: StudioIcons.settings, t: "Программа" },
-            ]: NavItem {
-                icon: n.g; text: n.t; selected: root.page == i;
-                clicked => { if i == 1 { Cfg.refresh-devices(); } root.page = i; }
-            }
-            Rectangle {}
-            if root.egg: Rectangle {
-                height: 64px;
-                border-radius: 12px;
-                background: @linear-gradient(90deg, #2d6588 0%, #D48CD8 100%);
-                drop-shadow-blur: 14px;
-                drop-shadow-offset-y: 4px;
-                drop-shadow-color: #D48CD850;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: 250ms; }
-                TouchArea { clicked => { root.egg = false; } }
-                HorizontalLayout {
-                    padding-left: 14px;
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: "Амя!"; font-size: 16px; font-weight: 700; color: white; }
-                        Text { text: "Ты булка!"; font-size: 13px; color: white; }
-                    }
-                }
-            }
-        }
-        ScrollView {
-            VerticalLayout {
-                padding: 24px;
-                padding-top: 14px;
-                padding-left: 12px;
-                spacing: 12px;
-                alignment: start;
-                Heading { text: root.page == 0 ? "Снимок" : root.page == 1 ? "Видео" : "Программа"; font-size: 26px; }
-                if root.page == 0: ShotsPage { edit-name => { root.naming = true; } }
-                if root.page == 1: VideoPage { edit-name => { root.naming-video = true; } }
-                if root.page >= 2: ProgramPage {}
-            }
-        }
-    }
-    // обновление: выезжает сверху над содержимым и уезжает обратно
     Rectangle {
-        x: 212px;
-        width: root.width - 212px - 24px;
-        height: bl.preferred-height;
-        y: Cfg.banner != "" ? 12px : -self.height - 24px;
-        animate y { duration: Theme.normal; easing: ease-out; }
         background: Theme.card;
         border-radius: Theme.radius;
-        border-width: 1px;
-        border-color: (Cfg.banner-kind == 2 ? Theme.red : Theme.accent).with-alpha(0.5);
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: Theme.card-shadow;
-        bl := VerticalLayout {
-            padding: 12px;
-            padding-left: 16px;
-            spacing: 10px;
-            HorizontalLayout {
-                spacing: 12px;
-                Text {
-                    text: Cfg.banner-kind == 2 ? "\u{E783}" : "\u{E895}";
-                    font-family: Theme.icons; font-size: 16px; vertical-alignment: center;
-                    color: Cfg.banner-kind == 2 ? Theme.red : Theme.accent;
+        TitleBar {
+            y: 0;
+            title: "RustShoter";
+            // каждый щелчок качает значок: нечётный вправо, чётный влево
+            nudge: root.clicks == 0 ? 0px : Math.mod(root.clicks, 2) == 1 ? 4px : -4px;
+            logo-clicked => {
+                root.clicks += 1;
+                if root.clicks >= 7 { root.egg = true; root.clicks = 0; }
+            }
+            minimize-clicked => { root.minimize-clicked(); }
+            close-clicked => { root.close-clicked(); }
+        }
+        Rectangle {
+            x: 0; y: 34px; width: 212px; height: parent.height - 34px;
+            background: Theme.side;
+            border-bottom-left-radius: Theme.radius;
+            menu := VerticalLayout {
+                padding: 10px;
+                padding-top: 12px;
+                padding-bottom: 18px;
+                for n[i] in [
+                    { g: StudioIcons.region, t: "Снимок" },
+                    { g: StudioIcons.save, t: "Сохранение" },
+                    { g: StudioIcons.video, t: "Видео" },
+                    { g: StudioIcons.mic, t: "Камера и звук" },
+                    { g: StudioIcons.settings, t: "Программа" },
+                ]: NavItem {
+                    icon: n.g; text: n.t; selected: root.page == i;
+                    clicked => { if i == 3 { Cfg.refresh-devices(); } root.page = i; }
                 }
-                Label { text: Cfg.banner; wrap: word-wrap; horizontal-stretch: 1; }
-                if Cfg.banner-kind == 0: Button { text: "Обновить"; glyph: "\u{E896}"; primary: true; clicked => { Cfg.banner-update(); } }
-                if Cfg.banner-kind == 0: Button { text: "Позже"; clicked => { Cfg.banner-later(); } }
-                if Cfg.banner-kind == 2: Button { text: "Открыть страницу"; glyph: "\u{E774}"; clicked => { Cfg.banner-browser(); } }
-                if Cfg.banner-kind == 2: Button { text: "Закрыть"; clicked => { Cfg.banner-later(); } }
-            }
-            if Cfg.banner-kind == 1: Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.track;
-                Rectangle { x: 0; width: parent.width * clamp(Cfg.update-progress, 0, 1); border-radius: 3px; background: Theme.accent; }
+                Rectangle { vertical-stretch: 1; }
+                if root.egg: Rectangle {
+                    height: 74px;
+                    Rectangle {
+                        height: 64px; y: 0;
+                        border-radius: Theme.radius;
+                        background: @linear-gradient(90deg, #2d6588 0%, #D48CD8 100%);
+                        TouchArea { clicked => { root.egg = false; } }
+                        VerticalLayout {
+                            padding-left: 14px;
+                            alignment: center;
+                            Text { text: "Амя!"; font-size: 16px; font-weight: 700; color: white; }
+                            Text { text: "Ты булка!"; font-size: 13px; color: white; }
+                        }
+                    }
+                }
+                UpdateBox {}
             }
         }
-    }
-    if naming: NameDialog { template: Cfg.shot-name; done => { root.naming = false; } }
-    if naming-video: NameDialog { video: true; template: Cfg.video-name; done => { root.naming-video = false; } }
-}
-
-component PickTile inherits Rectangle {
-    in property <image> icon;
-    in property <string> title;
-    in property <string> key;
-    // значок слева от подписи, а не над ней
-    in property <bool> flat;
-    callback clicked();
-    horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
-    border-radius: 8px;
-    background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.accent.with-alpha(0.14) : Theme.subtle;
-    animate background { duration: Theme.quick; }
-    accessible-role: button; accessible-label: key == "" ? title : title + ", " + key;
-    accessible-action-default => { root.clicked(); }
-    if !flat: VerticalLayout {
-        alignment: center; spacing: 6px;
-        HorizontalLayout { alignment: center; Image { source: root.icon; width: 26px; height: 26px; } }
-        Text { text: root.title; color: Theme.text; font-family: Theme.font; font-size: 12px; horizontal-alignment: center; }
-    }
-    if flat: HorizontalLayout {
-        padding-left: 12px; padding-right: 12px; spacing: 10px;
-        VerticalLayout { alignment: center; Image { source: root.icon; width: 20px; height: 20px; } }
-        Text { text: root.title; color: Theme.text; font-family: Theme.font; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-        Text { text: root.key; color: Theme.secondary; font-family: Theme.font; font-size: 12px; vertical-alignment: center; }
-    }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    k := Press { activate => { root.clicked(); } }
-    FocusRing { show: k.has-focus; border-radius: 8px; }
-}
-
-// Маленькая панель у трея: что снять. Размер — как PICK_SIZE в settings_ui.rs.
-export component PickPanel inherits Window {
-    title: "RustShoter — быстрый захват";
-    icon: @image-url("assets/logo.png");
-    no-frame: true; always-on-top: true;
-    width: 344px; height: 182px;
-    background: Theme.card;
-    // сочетания в порядке Cfg.hotkeys; pick отдаёт тот же номер
-    in property <[string]> keys;
-    callback pick(int);
-    VerticalLayout {
-        padding: 10px; spacing: 6px;
-        HorizontalLayout {
-            height: 74px; spacing: 6px;
-            for b in [
-                { id: 0, icon: StudioIcons.region, title: "Область" },
-                { id: 1, icon: StudioIcons.window, title: "Окно" },
-                { id: 2, icon: StudioIcons.screen, title: "Экран" },
-                { id: 3, icon: StudioIcons.screens, title: "Все экраны" },
-            ]: PickTile { icon: b.icon; title: b.title; key: root.keys[b.id]; clicked => { root.pick(b.id); } }
+        content := Rectangle {
+            x: 212px; y: 34px; width: parent.width - 212px; height: parent.height - 34px;
+            body := VerticalLayout {
+                padding-left: 34px;
+                padding-right: 34px;
+                padding-top: 18px;
+                alignment: start;
+                Heading { height: 36px; vertical-alignment: top; text: root.page == 0 ? "Снимок" : root.page == 1 ? "Сохранение" : root.page == 2 ? "Видео" : root.page == 3 ? "Камера и звук" : "Программа"; }
+                if root.page == 0: ShotsPage {}
+                if root.page == 1: FilesPage { edit-name => { root.naming = true; } }
+                if root.page == 2: VideoPage { edit-name => { root.naming-video = true; } }
+                if root.page == 3: CamPage {}
+                if root.page == 4: ProgramPage {}
+            }
         }
-        for b in [
-            { id: 7, icon: StudioIcons.scroll, title: "Снимок с прокруткой" },
-            { id: 4, icon: StudioIcons.video, title: "Запись видео" },
-        ]: PickTile { height: 38px; flat: true; icon: b.icon; title: b.title; key: root.keys[b.id]; clicked => { root.pick(b.id); } }
+        if naming: NameDialog { y: 34px; height: parent.height - 34px; template: Cfg.shot-name; done => { root.naming = false; } }
+        if naming-video: NameDialog { y: 34px; height: parent.height - 34px; video: true; template: Cfg.video-name; done => { root.naming-video = false; } }
+        Edge {}
     }
-    Rectangle { border-width: 1px; border-color: Theme.card-stroke; border-radius: Theme.win10 ? 0px : 8px; }
 }

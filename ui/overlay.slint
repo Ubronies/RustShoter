@@ -1,10 +1,9 @@
 // Оверлей выделения: замороженный серый кадр монитора (или всех), крестик, выделение пунктиром.
 // После выделения тот же оверлей становится редактором: панель инструментов у рамки и панель действий сбоку.
 // Все координаты — в пикселях кадра (физических); в логические переводим через 1phx.
-import { Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { StudioIcons } from "studio-icons.slint";
-import { Press, FocusRing } from "controls.slint";
+import { Press, FocusRing, Slider } from "controls.slint";
 
 export struct PxRect { x: int, y: int, w: int, h: int }
 
@@ -69,7 +68,7 @@ component IconButton inherits Rectangle {
     animate background { duration: Theme.quick; }
     accessible-role: button; accessible-label: tip; accessible-checked: checked;
     accessible-action-default => { root.clicked(); }
-    Image { width: 20px; height: 20px; source: icon; colorize: root.primary || checked ? Theme.on-accent : transparent; }
+    Image { width: 20px; height: 20px; source: icon; colorize: root.primary || checked ? Theme.on-accent : Theme.text; }
     key := Press { activate => { root.clicked(); } }
     FocusRing { show: key.has-focus; }
     t := TouchArea { clicked => { root.clicked(); } }
@@ -80,10 +79,10 @@ component IconButton inherits Rectangle {
         height: 24px;
         border-radius: Theme.radius-control;
         background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.card-stroke;
+        border-width: Theme.hair;
+        border-color: Theme.line;
         drop-shadow-blur: 6px;
-        drop-shadow-color: Theme.card-shadow;
+        drop-shadow-color: #00000033;
         tl := Text { text: tip; color: Theme.text; font-family: Theme.font; font-size: Theme.caption; }
     }
 }
@@ -91,8 +90,8 @@ component IconButton inherits Rectangle {
 component Panel inherits Rectangle {
     background: Theme.card;
     border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: Theme.card-stroke;
+    border-width: Theme.hair;
+    border-color: Theme.line;
     drop-shadow-blur: 12px;
     drop-shadow-color: #00000040;
 }
@@ -335,7 +334,7 @@ export component Overlay inherits Window {
     if editing && shape-handles.length > 2: Rectangle {
         x: shape-sel.x * 1phx - 1px; y: shape-sel.y * 1phx - 1px;
         width: shape-sel.w * 1phx + 2px; height: shape-sel.h * 1phx + 2px;
-        border-width: 1px; border-color: Theme.accent;
+        border-width: Theme.hair; border-color: Theme.accent;
     }
     for p in (editing ? shape-handles : []): Rectangle {
         x: p.x * 1phx - 5px; y: p.y * 1phx - 5px; width: 10px; height: 10px; border-radius: 5px;
@@ -444,7 +443,7 @@ export component Overlay inherits Window {
     if texting: Rectangle {
         x: ti.x - 2px; y: ti.y - 2px;
         width: max(ti.preferred-width, 8px) + 4px; height: ti.preferred-height + 4px;
-        border-width: 1px; border-color: white;
+        border-width: Theme.hair; border-color: white;
     }
 
     // инструменты: вдоль горизонтального края рамки; обе панели внутри — отодвигаемся от боковой
@@ -477,12 +476,15 @@ export component Overlay inherits Window {
                 icon: t.icon; tip: t.tip; checked: root.tool == t.id;
                 clicked => { root.commit-text(); root.deselect(); root.tool = t.id; }
             }
-            Rectangle { width: 1px; background: Theme.separator; }
-            Slider {
-                width: 110px;
-                minimum: 1; maximum: 20; step: 1;
-                value: root.thickness;
-                changed(v) => { root.thickness = round(v); root.edit-shape(1, 0, 0); }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout {
+                alignment: center;
+                Slider {
+                    width: 110px;
+                    label: "Толщина"; minimum: 1; maximum: 20;
+                    value: root.thickness;
+                    moved(v) => { root.thickness = round(v); root.edit-shape(1, 0, 0); }
+                }
             }
             Text {
                 width: 22px; vertical-alignment: center; horizontal-alignment: center;
@@ -492,10 +494,10 @@ export component Overlay inherits Window {
                 width: 32px;
                 border-radius: Theme.radius-control;
                 background: cta.has-hover ? Theme.subtle : transparent;
-                Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.ink; border-width: 1px; border-color: Theme.control-stroke; }
+                Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.ink; border-width: Theme.hair; border-color: Theme.line; }
                 cta := TouchArea { clicked => { root.colors-open = !root.colors-open; } }
             }
-            Rectangle { width: 1px; background: Theme.separator; }
+            Rectangle { width: 1px; background: Theme.line; }
             IconButton { icon: StudioIcons.undo; tip: "Отменить (Ctrl+Z)"; clicked => { root.undo(); } }
         }
     }
@@ -524,11 +526,11 @@ export component Overlay inherits Window {
                 Rectangle {
                     width: 20px; height: 20px; border-radius: 10px; background: c;
                     border-width: root.ink == c ? 2px : 1px;
-                    border-color: root.ink == c ? Theme.accent : Theme.control-stroke;
+                    border-color: root.ink == c ? Theme.accent : Theme.line;
                 }
                 sw := TouchArea { clicked => { root.ink = c; root.colors-open = false; root.edit-shape(0, 0, 0); } }
             }
-            Rectangle { width: 1px; background: Theme.separator; }
+            Rectangle { width: 1px; background: Theme.line; }
             IconButton {
                 icon: StudioIcons.dropper; tip: "Цвет с экрана";
                 clicked => { root.colors-open = false; root.picking = true; }
@@ -605,11 +607,11 @@ export component Overlay inherits Window {
         Rectangle {
             x: 4px + (mx - max(0, min(shot.width - 15, mx - 7))) * 8px;
             y: 4px + (my - max(0, min(shot.height - 15, my - 7))) * 8px;
-            width: 8px; height: 8px; border-width: 1px; border-color: white;
+            width: 8px; height: 8px; border-width: Theme.hair; border-color: white;
         }
         Rectangle {
             x: 8px; y: 130px; width: 16px; height: 16px; border-radius: 3px;
-            background: root.pick(mx, my); border-width: 1px; border-color: Theme.control-stroke;
+            background: root.pick(mx, my); border-width: Theme.hair; border-color: Theme.line;
         }
         lbl := Text {
             x: 30px; y: 128px; height: 20px; vertical-alignment: center;

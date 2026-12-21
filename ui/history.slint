@@ -1,89 +1,70 @@
-// История: последние снимки сеткой. Клик — снова в буфер, двойной клик — открыть в редакторе.
-import { ScrollView } from "std-widgets.slint";
+// История: последние 20 снимков, все на одном экране без прокрутки. Щелчок — снова в буфер, двойной — в редактор.
 import { Theme } from "theme.slint";
-import { StudioIcons } from "studio-icons.slint";
-import { Press, FocusRing } from "controls.slint";
-import { Caption, Heading, Button } from "controls.slint";
+import { Label, Caption, Heading, Edge, TitleBar, Button, Press, FocusRing } from "controls.slint";
 
+// Размер повторён в src/history_ui.rs (SIZE).
 export component HistoryWindow inherits Window {
-    title: "RustShoter — история";
+    title: "RustShoter: история";
     icon: @image-url("assets/logo.png");
-    in property <bool> mica;
-    background: mica ? transparent : Theme.backdrop;
+    no-frame: true;
+    background: transparent;
+    width: 940px;
+    height: 620px;
     default-font-family: Theme.font;
     in property <[image]> shots;
+    // когда сделан снимок: «21.12, 10:42»
+    in property <[string]> times;
     in property <string> status;
     in property <bool> loading;
     callback copy(int);
     callback edit(int);
     callback open-folder();
-    property <int> cols: max(2, min(5, floor((root.width - 36px) / 190px)));
-    property <length> cell-w: min(220px, (root.width - 48px - (cols - 1) * gap) / cols);
-    property <length> cell-h: 164px;
-    property <length> gap: 12px;
-    preferred-width: 860px;
-    preferred-height: 560px;
-    min-width: 520px;
-    min-height: 320px;
+    callback minimize-clicked();
+    callback close-clicked();
+    property <length> cell-w: 170.4px;
+    property <length> cell-h: 119px;
 
-    VerticalLayout {
-        padding: 24px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 12px;
-            Rectangle { width: 44px; height: 44px; border-radius: 13px; background: Theme.card;
-                Image { source: StudioIcons.history; x: 10px; y: 10px; width: 24px; height: 24px; }
-            }
-            VerticalLayout {
-                spacing: 2px;
-                Heading { text: "История кадров"; font-size: 25px; }
-                Caption { text: root.status != "" ? root.status : "Клик — в буфер обмена, двойной клик — открыть в редакторе"; horizontal-alignment: left; }
-            }
-            Rectangle {}
-            Button { text: "Папка"; glyph: "\u{E838}"; clicked => { root.open-folder(); } }
+    Rectangle {
+        background: Theme.card;
+        border-radius: Theme.radius;
+        TitleBar { y: 0; title: "RustShoter"; minimize-clicked => { root.minimize-clicked(); } close-clicked => { root.close-clicked(); } }
+        Heading { x: 34px; y: 48px; text: "История"; }
+        Caption {
+            x: 142px; y: 58px; width: 600px; wrap: no-wrap; overflow: elide;
+            text: root.status != "" ? root.status : root.shots.length == 0 ? "" : "Щелчок копирует снимок, двойной открывает редактор";
         }
-        if shots.length == 0: Rectangle {
-            border-radius: Theme.radius; background: Theme.card; border-width: 1px; border-color: Theme.card-stroke;
-            VerticalLayout { alignment: center; padding: 28px; spacing: 14px;
-                Image { source: StudioIcons.brand; width: 68px; height: 68px; x: (parent.width - self.width) / 2; }
-                Heading { text: root.loading ? "Собираем ваши кадры…" : "Здесь будут ваши снимки"; font-size: 20px; horizontal-alignment: center; }
-                Caption { text: "Нажмите PrtScr — последние 20 кадров останутся под рукой."; horizontal-alignment: center; }
-            }
+        Button { x: parent.width - self.width - 34px; y: 49px; width: self.min-width; text: "Открыть папку"; clicked => { root.open-folder(); } }
+        if shots.length == 0: VerticalLayout {
+            x: 0; y: 34px; width: parent.width; height: parent.height - 34px;
+            alignment: center; spacing: 4px;
+            Label { text: root.loading ? "Загружаю снимки…" : "Снимков пока нет"; horizontal-alignment: center; }
+            if !root.loading: Caption { text: "Сделайте первый: здесь останутся последние 20"; horizontal-alignment: center; }
         }
-        if shots.length > 0: ScrollView {
-            content-height: ceil(shots.length / cols) * (cell-h + gap);
-            for s[i] in root.shots: Rectangle {
-                x: mod(i, cols) * (cell-w + gap);
-                y: floor(i / cols) * (cell-h + gap);
-                width: cell-w;
-                height: cell-h;
-                border-radius: Theme.radius;
-                background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.subtle : Theme.card;
-                border-width: 1px;
-                border-color: ta.has-hover ? Theme.accent : Theme.card-stroke;
-                Image {
-                    x: 6px; y: 6px;
-                    width: parent.width - 12px;
-                    height: parent.height - 46px;
-                    source: s;
-                    image-fit: contain;
-                }
-                HorizontalLayout { x: 10px; y: root.cell-h - 30px; width: parent.width - 20px; height: 20px; spacing: 6px;
-                    VerticalLayout { alignment: center; Image { source: StudioIcons.image; width: 16px; height: 16px; } }
-                    Text { text: "Кадр " + (i + 1); color: Theme.secondary; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
-                    VerticalLayout { alignment: center; Image { source: StudioIcons.chevron-right; width: 14px; height: 14px; } }
-                }
-                accessible-role: button; accessible-label: "Кадр " + (i + 1);
-                accessible-action-default => { root.copy(i); }
-                key := Press { activate => { root.copy(i); } }
-                FocusRing { show: key.has-focus; border-radius: Theme.radius; }
-                animate border-color, background { duration: Theme.quick; }
-                ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.copy(i); }
-                    double-clicked => { root.edit(i); }
-                }
+        for s[i] in root.shots: Rectangle {
+            // 28 + 6 px поля ячейки: картинки встают ровно под заголовок
+            x: 28px + mod(i, 5) * (root.cell-w + 8px);
+            y: 96px + floor(i / 5) * (root.cell-h + 10px);
+            width: root.cell-w;
+            height: root.cell-h;
+            border-radius: Theme.radius-control;
+            background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.subtle : transparent;
+            accessible-role: button; accessible-label: "Снимок " + root.times[i];
+            accessible-action-default => { root.copy(i); }
+            Rectangle {
+                x: 6px; y: 6px; width: parent.width - 12px; height: 88px;
+                border-width: Theme.hair; border-color: ta.has-hover ? Theme.accent : Theme.line;
+                background: Theme.side;
+                Image { width: parent.width - 2px; height: parent.height - 2px; source: s; image-fit: contain; }
             }
+            Caption { x: 7px; y: 97px; text: root.times[i]; }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.copy(i); }
+                double-clicked => { root.edit(i); }
+            }
+            key := Press { activate => { root.copy(i); } }
+            FocusRing { show: key.has-focus; }
         }
+        Edge {}
     }
 }

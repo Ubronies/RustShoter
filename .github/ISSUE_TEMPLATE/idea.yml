@@ -1,0 +1,11 @@
+name: Предложение
+description: Чего не хватает
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Что добавить или изменить
+      description: Расскажите, для чего это нужно и как вы обходитесь сейчас.
+    validations:
+      required: true

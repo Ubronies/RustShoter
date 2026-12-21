@@ -25,6 +25,8 @@ thread_local! {
     /// Окно оверлея одно на всю программу: создаётся при запуске (`prewarm`) и дальше только прячется
     /// и показывается — новое окно Windows показывает с анимацией «выпрыгивания» и создаёт заметно дольше.
     static WIN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    /// Новое окно — обычное, с кнопкой на панели задач.
+    static TASKBAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Пока оверлей на экране — следим за Esc сами: фокус мог уйти к ползунку толщины, и до окна Esc не дойдёт.
     static ESC: slint::Timer = slint::Timer::default();
 }
@@ -35,7 +37,7 @@ pub fn window_attributes(a: slint::winit_030::winit::window::WindowAttributes) -
     use slint::winit_030::winit::{dpi, platform::windows::WindowAttributesExtWindows};
     match PLACE.with(|p| p.take()) {
         Some((x, y, w, h)) => a.with_position(dpi::PhysicalPosition::new(x, y)).with_inner_size(dpi::PhysicalSize::new(w, h))
-            .with_decorations(false).with_skip_taskbar(true),
+            .with_decorations(false).with_skip_taskbar(!TASKBAR.with(|t| t.replace(false))),
         None => a,
     }
 }
@@ -67,7 +69,6 @@ fn window() -> Overlay {
     // создаём за экраном и сразу прячем: окно появилось, анимацию ему выключили, дальше показываем без неё
     PLACE.with(|p| p.set(Some((-32000, -32000, 1, 1))));
     let ui = Overlay::new().expect("окно оверлея");
-    ui.global::<crate::Theme>().set_win10(rustshoter::winsys::is_win10());
     let _ = ui.show();
     PLACE.with(|p| p.set(None));
     // окно winit появляется только после запуска цикла событий — анимацию выключаем чуть позже
@@ -190,9 +191,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
 pub fn prepare(shot: &Shot) -> Overlay {
     let (w, h) = (shot.image.width(), shot.image.height());
     let ui = window();
-    ui.global::<crate::Theme>().set_dark(crate::settings_ui::ui_dark());
-    ui.global::<crate::Theme>().set_motion(crate::settings_ui::ui_motion());
-    ui.global::<crate::Theme>().set_palette(crate::settings_ui::ui_palette());
+    crate::settings_ui::dress(ui.global::<crate::Theme>());
     ui.set_done(false);
     ui.set_has_sel(false);
     ui.set_editing(false);
@@ -233,6 +232,12 @@ pub fn reveal(ui: &Overlay) {
 }
 
 /// Следующее создаваемое окно (закреплённый снимок) родится здесь и такого размера.
+/// Следующее окно родится за экраном, но с кнопкой на панели задач; на место его ставит `frame::show`.
+pub fn place_hidden() {
+    TASKBAR.with(|t| t.set(true));
+    place_next(-32000, -32000, 940, 620);
+}
+
 pub fn place_next(x: i32, y: i32, w: u32, h: u32) { PLACE.with(|p| p.set(Some((x, y, w, h)))); }
 
 #[cfg(test)]

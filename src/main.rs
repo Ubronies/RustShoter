@@ -3,7 +3,8 @@
 slint::include_modules!();
 
 mod tray;
-mod design_tokens;
+mod tray_panel;
+mod frame;
 mod overlay;
 mod install;
 mod actions;
@@ -20,6 +21,8 @@ mod history_ui;
 mod update_ui;
 #[cfg(test)]
 mod test_ui;
+#[cfg(test)]
+mod readme_shots;
 use tray::TrayCmd;
 use rustshoter::hotkeys::Action;
 use rustshoter::settings::TrayClick;
@@ -65,6 +68,7 @@ fn main() {
     rustshoter::capture::warm_up();
     overlay::prewarm();
     tray::set_can_install(!install::is_installed() && !install::is_dev_build());
+    overlay::place_hidden();
     let settings = SettingsWindow::new().expect("окно настроек");
     // хоткеи приходят из своего потока — в цикл событий UI; регистрирует их setup ниже
     rustshoter::hotkeys::start(|a| { let _ = slint::invoke_from_event_loop(move || flow::on_action(a)); });
@@ -83,14 +87,15 @@ fn main() {
     tray::set_silent(cur.silent);
     tray::install(move |cmd| { match cmd {
         TrayCmd::Settings => show_settings(),
-        // меню трея гаснет плавно — снимаем, когда его уже нет на экране
+        // панель должна исчезнуть с экрана до снимка, иначе она попадает в кадр
         TrayCmd::Shot(a) => later(a),
         TrayCmd::Video => later(Action::Record),
         TrayCmd::Click => match flow::settings().tray_click {
-            TrayClick::ShowPanel => settings_ui::show_pick_panel(),
+            TrayClick::ShowPanel => tray_panel::show(false),
             TrayClick::Region => flow::on_action(Action::Region),
             TrayClick::Video => flow::on_action(Action::Record),
         },
+        TrayCmd::Menu => tray_panel::show(true),
         TrayCmd::ToggleSilent => {
             flow::update(|s| s.silent = !s.silent);
             tray::set_silent(flow::settings().silent);
@@ -100,11 +105,9 @@ fn main() {
             Err(e) => tray::toast("RustShoter", &format!("Не установилось: {e}")),
         },
         TrayCmd::History => history_ui::show(),
-        // пункт есть только при найденной версии: «О программе» с полоской «Обновить»
-        TrayCmd::Update => settings_ui::show_about(),
         TrayCmd::Quit => { let _ = slint::quit_event_loop(); }
     }});
-    if cur.check_updates { update_ui::check(false); }
+    update_ui::start();
     // окон может не быть вовсе: программа живёт в трее
     slint::run_event_loop_until_quit().expect("цикл событий");
     tray::exit_now();

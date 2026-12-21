@@ -1,63 +1,43 @@
 import { Theme } from "theme.slint";
+// Значки белые, цвет даёт Icon из controls.slint. Логотип — свой для каждой темы.
 export global StudioIcons {
-    out property <image> region: Theme.dark ? @image-url("icons/dark/region.svg") : @image-url("icons/light/region.svg");
-    out property <image> screen: Theme.dark ? @image-url("icons/dark/screen.svg") : @image-url("icons/light/screen.svg");
-    out property <image> window: Theme.dark ? @image-url("icons/dark/window.svg") : @image-url("icons/light/window.svg");
-    out property <image> screens: Theme.dark ? @image-url("icons/dark/screens.svg") : @image-url("icons/light/screens.svg");
-    out property <image> scroll: Theme.dark ? @image-url("icons/dark/scroll.svg") : @image-url("icons/light/scroll.svg");
-    out property <image> video: Theme.dark ? @image-url("icons/dark/video.svg") : @image-url("icons/light/video.svg");
-    out property <image> camera: Theme.dark ? @image-url("icons/dark/camera.svg") : @image-url("icons/light/camera.svg");
-    out property <image> mic: Theme.dark ? @image-url("icons/dark/mic.svg") : @image-url("icons/light/mic.svg");
-    out property <image> mic-off: Theme.dark ? @image-url("icons/dark/mic-off.svg") : @image-url("icons/light/mic-off.svg");
-    out property <image> volume: Theme.dark ? @image-url("icons/dark/volume.svg") : @image-url("icons/light/volume.svg");
-    out property <image> settings: Theme.dark ? @image-url("icons/dark/settings.svg") : @image-url("icons/light/settings.svg");
-    out property <image> keyboard: Theme.dark ? @image-url("icons/dark/keyboard.svg") : @image-url("icons/light/keyboard.svg");
-    out property <image> image: Theme.dark ? @image-url("icons/dark/image.svg") : @image-url("icons/light/image.svg");
-    out property <image> history: Theme.dark ? @image-url("icons/dark/history.svg") : @image-url("icons/light/history.svg");
-    out property <image> info: Theme.dark ? @image-url("icons/dark/info.svg") : @image-url("icons/light/info.svg");
-    out property <image> folder: Theme.dark ? @image-url("icons/dark/folder.svg") : @image-url("icons/light/folder.svg");
-    out property <image> refresh: Theme.dark ? @image-url("icons/dark/refresh.svg") : @image-url("icons/light/refresh.svg");
-    out property <image> link: Theme.dark ? @image-url("icons/dark/link.svg") : @image-url("icons/light/link.svg");
-    out property <image> feedback: Theme.dark ? @image-url("icons/dark/feedback.svg") : @image-url("icons/light/feedback.svg");
-    out property <image> arrow: Theme.dark ? @image-url("icons/dark/arrow.svg") : @image-url("icons/light/arrow.svg");
-    out property <image> line: Theme.dark ? @image-url("icons/dark/line.svg") : @image-url("icons/light/line.svg");
-    out property <image> pen: Theme.dark ? @image-url("icons/dark/pen.svg") : @image-url("icons/light/pen.svg");
-    out property <image> marker: Theme.dark ? @image-url("icons/dark/marker.svg") : @image-url("icons/light/marker.svg");
-    out property <image> rect: Theme.dark ? @image-url("icons/dark/rect.svg") : @image-url("icons/light/rect.svg");
-    out property <image> ellipse: Theme.dark ? @image-url("icons/dark/ellipse.svg") : @image-url("icons/light/ellipse.svg");
-    out property <image> text: Theme.dark ? @image-url("icons/dark/text.svg") : @image-url("icons/light/text.svg");
-    out property <image> number: Theme.dark ? @image-url("icons/dark/number.svg") : @image-url("icons/light/number.svg");
-    out property <image> blur: Theme.dark ? @image-url("icons/dark/blur.svg") : @image-url("icons/light/blur.svg");
-    out property <image> hand: Theme.dark ? @image-url("icons/dark/hand.svg") : @image-url("icons/light/hand.svg");
-    out property <image> undo: Theme.dark ? @image-url("icons/dark/undo.svg") : @image-url("icons/light/undo.svg");
-    out property <image> dropper: Theme.dark ? @image-url("icons/dark/dropper.svg") : @image-url("icons/light/dropper.svg");
-    out property <image> check: Theme.dark ? @image-url("icons/dark/check.svg") : @image-url("icons/light/check.svg");
-    out property <image> copy: Theme.dark ? @image-url("icons/dark/copy.svg") : @image-url("icons/light/copy.svg");
-    out property <image> save: Theme.dark ? @image-url("icons/dark/save.svg") : @image-url("icons/light/save.svg");
-    out property <image> ocr: Theme.dark ? @image-url("icons/dark/ocr.svg") : @image-url("icons/light/ocr.svg");
-    out property <image> pin: Theme.dark ? @image-url("icons/dark/pin.svg") : @image-url("icons/light/pin.svg");
-    out property <image> print: Theme.dark ? @image-url("icons/dark/print.svg") : @image-url("icons/light/print.svg");
-    out property <image> close: Theme.dark ? @image-url("icons/dark/close.svg") : @image-url("icons/light/close.svg");
-    out property <image> play: Theme.dark ? @image-url("icons/dark/play.svg") : @image-url("icons/light/play.svg");
-    out property <image> pause: Theme.dark ? @image-url("icons/dark/pause.svg") : @image-url("icons/light/pause.svg");
-    out property <image> stop: Theme.dark ? @image-url("icons/dark/stop.svg") : @image-url("icons/light/stop.svg");
-    out property <image> record: Theme.dark ? @image-url("icons/dark/record.svg") : @image-url("icons/light/record.svg");
-    out property <image> download: Theme.dark ? @image-url("icons/dark/download.svg") : @image-url("icons/light/download.svg");
-    out property <image> sun: Theme.dark ? @image-url("icons/dark/sun.svg") : @image-url("icons/light/sun.svg");
-    out property <image> moon: Theme.dark ? @image-url("icons/dark/moon.svg") : @image-url("icons/light/moon.svg");
-    out property <image> shield: Theme.dark ? @image-url("icons/dark/shield.svg") : @image-url("icons/light/shield.svg");
-    out property <image> mouse: Theme.dark ? @image-url("icons/dark/mouse.svg") : @image-url("icons/light/mouse.svg");
-    out property <image> sparkles: Theme.dark ? @image-url("icons/dark/sparkles.svg") : @image-url("icons/light/sparkles.svg");
-    out property <image> chevron-right: Theme.dark ? @image-url("icons/dark/chevron-right.svg") : @image-url("icons/light/chevron-right.svg");
-    out property <image> trash: Theme.dark ? @image-url("icons/dark/trash.svg") : @image-url("icons/light/trash.svg");
-    out property <image> power: Theme.dark ? @image-url("icons/dark/power.svg") : @image-url("icons/light/power.svg");
-    out property <image> search: Theme.dark ? @image-url("icons/dark/search.svg") : @image-url("icons/light/search.svg");
+    out property <image> region: @image-url("icons/region.svg");
+    out property <image> window: @image-url("icons/window.svg");
+    out property <image> screen: @image-url("icons/screen.svg");
+    out property <image> screens: @image-url("icons/screens.svg");
+    out property <image> scroll: @image-url("icons/scroll.svg");
+    out property <image> video: @image-url("icons/video.svg");
+    out property <image> save: @image-url("icons/save.svg");
+    out property <image> mic: @image-url("icons/mic.svg");
+    out property <image> mic-off: @image-url("icons/mic-off.svg");
+    out property <image> volume: @image-url("icons/volume.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> moon: @image-url("icons/moon.svg");
+    out property <image> power: @image-url("icons/power.svg");
+    out property <image> pen: @image-url("icons/pen.svg");
+    out property <image> marker: @image-url("icons/marker.svg");
+    out property <image> arrow: @image-url("icons/arrow.svg");
+    out property <image> line: @image-url("icons/line.svg");
+    out property <image> rect: @image-url("icons/rect.svg");
+    out property <image> ellipse: @image-url("icons/ellipse.svg");
+    out property <image> text: @image-url("icons/text.svg");
+    out property <image> number: @image-url("icons/number.svg");
+    out property <image> blur: @image-url("icons/blur.svg");
+    out property <image> hand: @image-url("icons/hand.svg");
+    out property <image> undo: @image-url("icons/undo.svg");
+    out property <image> dropper: @image-url("icons/dropper.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> ocr: @image-url("icons/ocr.svg");
+    out property <image> pin: @image-url("icons/pin.svg");
+    out property <image> print: @image-url("icons/print.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> record: @image-url("icons/record.svg");
     out property <image> brand: Theme.dark ? @image-url("assets/logo-dark.svg") : @image-url("assets/logo-light.svg");
-    public pure function glyph(code: string) -> image {
-        return code == "\u{E838}" ? self.folder :
-            code == "\u{E895}" ? self.refresh :
-            code == "\u{EBE8}" ? self.feedback :
-            code == "\u{E896}" ? self.download :
-            code == "\u{E774}" ? self.link : self.info;
-    }
 }

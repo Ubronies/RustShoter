@@ -1,0 +1,33 @@
+name: Ошибка
+description: Что-то работает не так
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что случилось
+      description: Что вы делали, что ожидали и что вышло. Снимок или видео помогут.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия RustShoter
+      description: Слева внизу в окне настроек.
+      placeholder: 0.7.0
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options: ["11", "10"]
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Журнал
+      description: >-
+        Файл за сегодня из папки %LOCALAPPDATA%\RustShoter\logs, его можно перетащить сюда.
+        Посмотрите, нет ли в нём лишнего: сообщение увидят все.

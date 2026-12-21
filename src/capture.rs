@@ -24,7 +24,8 @@ impl From<RECT> for Rect {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MonitorInfo { pub device: String, pub rect: Rect, pub scale: f32 }
+/// `work` — без панели задач.
+pub struct MonitorInfo { pub device: String, pub rect: Rect, pub work: Rect, pub scale: f32 }
 
 pub struct Shot { pub image: RgbaImage, pub origin: (i32, i32) }
 
@@ -52,7 +53,7 @@ fn info_of(hmon: HMONITOR) -> Option<MonitorInfo> {
         if GetMonitorInfoW(hmon, &mut mi.monitorInfo) == 0 { return None; }
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        Some(MonitorInfo { device: wstr(&mi.szDevice), rect: mi.monitorInfo.rcMonitor.into(), scale: dx as f32 / 96.0 })
+        Some(MonitorInfo { device: wstr(&mi.szDevice), rect: mi.monitorInfo.rcMonitor.into(), work: mi.monitorInfo.rcWork.into(), scale: dx as f32 / 96.0 })
     }
 }
 
@@ -80,6 +81,13 @@ pub fn monitor_under_cursor() -> MonitorInfo {
     let (x, y) = cursor_pos();
     // SAFETY: MonitorFromPoint с NEAREST всегда возвращает монитор
     let h = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    info_of(h).unwrap_or_else(|| monitors().remove(0))
+}
+
+/// Монитор, на котором окно (или ближайший к нему).
+pub fn monitor_of(hwnd: isize) -> MonitorInfo {
+    // SAFETY: MonitorFromWindow с NEAREST всегда возвращает монитор
+    let h = unsafe { MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONEAREST) };
     info_of(h).unwrap_or_else(|| monitors().remove(0))
 }
 
@@ -454,7 +462,7 @@ mod tests {
 
     #[test]
     fn virtual_to_monitor_px_scaled() {
-        let m = MonitorInfo { device: "B".into(), rect: r(1920, 0, 4800, 1620), scale: 1.5 };
+        let m = MonitorInfo { device: "B".into(), rect: r(1920, 0, 4800, 1620), work: r(1920, 0, 4800, 1580), scale: 1.5 };
         assert_eq!(virtual_to_monitor_px((1920 + 300, 150), &m), (300, 150));
     }
 }

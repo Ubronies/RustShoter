@@ -11,10 +11,6 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Размер панели в логических px — как в `record.slint`.
-const PANEL: (f32, f32) = (360.0, 56.0);
-/// Панель рисования без записи (`draw-only`).
-const DRAW_PANEL: (f32, f32) = (384.0, 56.0);
 /// Говорит в заглушённый микрофон дольше этого (тиков по 500 мс) — предупредить.
 const LOUD_TICKS: u32 = 2;
 
@@ -58,32 +54,28 @@ fn add_note(ses: &mut Session, text: &str) {
     say(ses, &ses.note.clone());
 }
 
-/// Высота панели — как `height` в record.slint.
-fn panel_height(message: bool, drawing: bool, rows: usize) -> f32 {
-    PANEL.1 + if message { 40.0 } else { 0.0 } + if drawing { 42.0 } else { 0.0 } + if rows > 0 { rows as f32 * 28.0 + 4.0 } else { 0.0 }
-}
+/// Размер панели в пикселях при масштабе `k`; считает его сама панель (record.slint).
+fn size(p: &RecordPanel, k: f32) -> (i32, i32) { ((p.get_need_w() * k).round() as i32, (p.get_need_h() * k).round() as i32) }
 
-/// Поменять сообщение, строку рисования или список источников. Панель растёт вниз: не даём ей уйти за экран и залезть в кадр.
-fn grow(s: &mut Session, message: &str, drawing: bool, sources: ModelRc<SourceRow>) {
-    let p = &s.panel;
-    let k = p.window().scale_factor();
-    let size = |h: f32| ((PANEL.0 * k) as i32, (h * k) as i32);
-    let old = size(panel_height(!p.get_message().is_empty(), p.get_drawing(), p.get_sources().row_count()));
-    let new = size(panel_height(!message.is_empty(), drawing, sources.row_count()));
-    p.set_message(message.into());
-    p.set_drawing(drawing);
-    p.set_sources(sources);
-    if new.1 <= old.1 { return; }
-    let (m, pos) = (s.mon.rect, p.window().position());
+/// Поменять что-то на панели. Она растёт вправо и вниз: не даём ей уйти за экран и залезть в кадр.
+fn change(s: &mut Session, f: impl FnOnce(&RecordPanel)) {
+    let k = s.panel.window().scale_factor();
+    let old = size(&s.panel, k);
+    f(&s.panel);
+    let new = size(&s.panel, k);
+    if new.0 <= old.0 && new.1 <= old.1 { return; }
+    let pos = s.panel.window().position();
+    // панель могли перетащить на другой монитор
+    let (m, on) = (s.mon.rect, capture::monitor_of(overlay::hwnd_of(s.panel.window())).rect);
     let area = Rect {
         left: m.left + s.area.0 as i32, top: m.top + s.area.1 as i32,
         right: m.left + (s.area.0 + s.area.2) as i32, bottom: m.top + (s.area.1 + s.area.3) as i32,
     };
-    let mut y = pos.y.min(m.bottom - new.1);
-    if !s.hidden && !inside(area, (pos.x, pos.y), old) && inside(area, (pos.x, y), new) {
+    let (x, mut y) = (pos.x.min(on.right - new.0).max(on.left), pos.y.min(on.bottom - new.1));
+    if !s.hidden && !inside(area, (pos.x, pos.y), old) && inside(area, (x, y), new) {
         if area.top - 12 - new.1 >= m.top { y = area.top - 12 - new.1; } else { hide_from_capture(s); }
     }
-    s.panel.window().set_position(PhysicalPosition::new(pos.x, y));
+    if (x, y) != (pos.x, pos.y) { s.panel.window().set_position(PhysicalPosition::new(x, y)); }
 }
 
 fn hide_from_capture(s: &mut Session) {
@@ -94,8 +86,7 @@ fn hide_from_capture(s: &mut Session) {
 }
 
 fn say(s: &mut Session, text: &str) {
-    let drawing = s.panel.get_drawing();
-    if s.panel.get_message() != text { let src = s.panel.get_sources(); grow(s, text, drawing, src); }
+    if s.panel.get_message() != text { change(s, |p| p.set_message(text.into())); }
 }
 
 /// Строки списка источников и что каждая значит.
@@ -123,8 +114,7 @@ fn toggle_sources() {
             s.choices = choices;
             rows
         };
-        let (m, d) = (s.panel.get_message(), s.panel.get_drawing());
-        grow(s, &m, d, ModelRc::new(VecModel::from(rows)));
+        change(s, |p| p.set_sources(ModelRc::new(VecModel::from(rows))));
     });
 }
 
@@ -137,8 +127,8 @@ fn pick_source(i: i32) {
             Some(r) => r.set_sources(s.mic.clone(), s.sys.clone()),
             None => s.meter = Some(Meter::start(s.mic.clone(), s.sys.clone())),
         }
-        s.panel.set_has_mic(s.mic.is_some());
-        s.panel.set_has_sys(s.sys.is_some());
+        let (mic, sys) = (s.mic.is_some(), s.sys.is_some());
+        change(s, |p| { p.set_has_mic(mic); p.set_has_sys(sys); });
     });
     toggle_sources();
 }
@@ -228,10 +218,7 @@ pub fn frame(mon: &MonitorInfo, a: (u32, u32, u32, u32)) -> Option<Layered> {
 /// Панель с темой, рисованием и перетаскиванием; место берёт из `overlay::place_next`.
 fn new_panel(s: &Settings) -> Option<RecordPanel> {
     let Ok(panel) = RecordPanel::new() else { tray::toast("RustShoter", "Панель записи не открылась"); return None };
-    panel.global::<Theme>().set_dark(crate::settings_ui::ui_dark());
-    panel.global::<Theme>().set_motion(crate::settings_ui::ui_motion());
-    panel.global::<Theme>().set_palette(crate::settings_ui::ui_palette());
-    panel.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
+    crate::settings_ui::dress(panel.global::<Theme>());
     panel.set_draw_ink(slint::Color::from_rgb_u8((s.color >> 16) as u8, (s.color >> 8) as u8, s.color as u8));
     panel.set_draw_fade(s.draw_fade as i32);
     let w = panel.as_weak();
@@ -246,23 +233,30 @@ fn new_panel(s: &Settings) -> Option<RecordPanel> {
     Some(panel)
 }
 
+/// Место и размер ещё не показанной панели.
+fn put(p: &RecordPanel, (x, y): (i32, i32), (w, h): (i32, i32)) {
+    p.window().set_position(PhysicalPosition::new(x, y));
+    p.window().set_size(slint::PhysicalSize::new(w as u32, h as u32));
+}
+
 /// Рисование на экране без записи: слой на монитор под курсором и панель инструментов внизу.
 /// Повторный вызов (или крестик) всё стирает.
 fn toggle_screen_draw() {
     if screen_draw_off() { return; }
     let s = flow::settings();
     let m = capture::monitor_under_cursor();
-    let (w, h) = ((DRAW_PANEL.0 * m.scale) as i32, (DRAW_PANEL.1 * m.scale) as i32);
-    overlay::place_next((m.rect.left + m.rect.right - w) / 2, m.rect.bottom - h - (60.0 * m.scale) as i32, w as u32, h as u32);
+    overlay::place_next(m.rect.left, m.rect.top, 1, 1);
     let Some(panel) = new_panel(&s) else { return };
     panel.set_draw_only(true);
+    let (w, h) = size(&panel, m.scale);
+    put(&panel, ((m.rect.left + m.rect.right - w) / 2, m.rect.bottom - h - (60.0 * m.scale) as i32), (w, h));
     panel.on_cancel(|| { screen_draw_off(); });
     crate::draw_layer::show(m.rect.left, m.rect.top, m.rect.width() as u32, m.rect.height() as u32, (s.color, s.thickness), panel.get_draw_tool(), s.draw_fade);
     let _ = panel.show();
     let w = panel.as_weak();
     SCREEN.with(|c| *c.borrow_mut() = Some(panel));
     // окно winit появляется на следующем проходе цикла
-    slint::Timer::single_shot(Duration::from_millis(60), move || if let Some(p) = w.upgrade() { dress(&p); raise(&p); });
+    slint::Timer::single_shot(Duration::from_millis(60), move || if let Some(p) = w.upgrade() { crate::frame::round(p.window()); raise(&p); });
 }
 
 /// true — рисование было включено.
@@ -271,12 +265,6 @@ fn screen_draw_off() -> bool {
     crate::draw_layer::hide();
     let _ = p.hide();
     true
-}
-
-/// Скруглить окно (Windows 11; на 10 не действует).
-fn dress(p: &RecordPanel) {
-    // SAFETY: своё окно; DWMWA_WINDOW_CORNER_PREFERENCE = 33, 2 — скруглить
-    unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(overlay::hwnd_of(p.window()) as _, 33, (&2i32 as *const i32).cast(), 4) };
 }
 
 /// Слой рисования появляется выше панели и закрыл бы её от мыши.
@@ -288,18 +276,18 @@ fn raise(p: &RecordPanel) {
 
 fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     let s = flow::settings();
-    let k = mon.scale;
-    let size = ((PANEL.0 * k) as i32, (PANEL.1 * k) as i32);
     let ar = Rect {
         left: mon.rect.left + area.0 as i32, top: mon.rect.top + area.1 as i32,
         right: mon.rect.left + (area.0 + area.2) as i32, bottom: mon.rect.top + (area.1 + area.3) as i32,
     };
-    let (x, y) = panel_pos(ar, size, mon.rect);
-    let hide = inside(ar, (x, y), size);
-    overlay::place_next(x, y, size.0 as u32, size.1 as u32);
+    overlay::place_next(mon.rect.left, mon.rect.top, 1, 1);
     let Some(panel) = new_panel(&s) else { return };
     panel.set_has_mic(s.mic.is_some());
     panel.set_has_sys(s.system_audio.is_some());
+    let size = size(&panel, mon.scale);
+    let pos = panel_pos(ar, size, mon.rect);
+    let hide = inside(ar, pos, size);
+    put(&panel, pos, size);
     panel.on_begin(start_recording);
     panel.on_cancel(cancel);
     panel.on_stop(stop);
@@ -320,7 +308,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     // окно winit появляется на следующем проходе цикла: тогда прячем его от захвата и только потом пишем
     slint::Timer::single_shot(Duration::from_millis(60), move || {
         let immediately = S.with(|c| c.borrow_mut().as_mut().map(|s| {
-            dress(&s.panel);
+            crate::frame::round(s.panel.window());
             if hide { hide_from_capture(s); }
             true
         }));
@@ -350,9 +338,8 @@ fn start_recording() {
         ses.meter = None;
         (s.mic, s.system_audio) = (ses.mic.clone(), ses.sys.clone());
         // без звука на старте в файле нет звуковой дорожки — добавить её на ходу нельзя
-        ses.panel.set_can_switch(s.mic.is_some() || s.system_audio.is_some());
-        let m = ses.panel.get_message();
-        grow(ses, &m, false, ModelRc::default());
+        let can = s.mic.is_some() || s.system_audio.is_some();
+        change(ses, |p| { p.set_can_switch(can); p.set_sources(ModelRc::default()); });
         Some(Recording::start(&ses.mon, ses.area, &s, video_path(&s)).map(|r| {
             ses.note = r.warnings.join("\n");
             say(ses, &ses.note.clone());
@@ -366,7 +353,7 @@ fn start_recording() {
                     Err(e) => add_note(ses, &format!("Камера не подключилась: {e}")),
                 }
             }
-            ses.panel.set_started(true);
+            change(ses, |p| p.set_started(true));
             tray::set_recording(true);
             ses.timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), tick);
         }))
@@ -386,8 +373,9 @@ fn tick() {
         let s = c.as_mut()?;
         let r = s.rec.as_ref()?;
         if r.error().is_some() { return Some(()); }
-        s.panel.set_time(fmt_time(r.elapsed()).into());
-        let loud = warn && s.panel.get_muted() && !r.paused() && r.mic_level() > 0.1;
+        let (time, talking) = (fmt_time(r.elapsed()), !r.paused() && r.mic_level() > 0.1);
+        change(s, |p| p.set_time(time.into()));
+        let loud = warn && s.panel.get_muted() && talking;
         s.loud = if loud { s.loud + 1 } else { 0 };
         let msg = if s.loud >= LOUD_TICKS { "Вы говорите, а микрофон выключен".to_string() } else { s.note.clone() };
         say(s, &msg);
@@ -480,7 +468,7 @@ fn toggle_draw() {
         });
     }
     let on = crate::draw_layer::is_on();
-    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() { let (m, src) = (s.panel.get_message(), s.panel.get_sources()); grow(s, &m, on, src) });
+    S.with(|c| if let Some(s) = c.borrow_mut().as_mut() { change(s, |p| p.set_drawing(on)) });
 }
 
 #[cfg(test)]
@@ -518,6 +506,76 @@ mod tests {
         slint::run_event_loop_until_quit().unwrap();
     }
     use super::*;
+
+    /// Панель у правого края экрана раскрывает инструменты и не уезжает за него: `--ignored panel_grows_live`.
+    #[test]
+    #[ignore]
+    fn panel_grows_live() {
+        use super::*;
+        use slint::winit_030::winit::platform::windows::EventLoopBuilderExtWindows;
+        let mut b = slint::winit_030::winit::event_loop::EventLoop::with_user_event();
+        b.with_any_thread(true);
+        slint::BackendSelector::new().with_winit_window_attributes_hook(overlay::window_attributes).with_winit_event_loop_builder(b).renderer_name("software".into()).select().unwrap();
+        let after = |ms, f: fn()| slint::Timer::single_shot(Duration::from_millis(ms), f);
+        /// Прямоугольник окна панели; он же — снимок экрана вокруг неё.
+        fn rect(name: &str) -> Rect {
+            S.with(|c| {
+                let c = c.borrow();
+                let s = c.as_ref().unwrap();
+                let mut r = unsafe { std::mem::zeroed() };
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(overlay::hwnd_of(s.panel.window()) as _, &mut r) };
+                let r = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+                assert_eq!((r.width(), r.height()), size(&s.panel, s.panel.window().scale_factor()), "{name}: окно по размеру содержимого");
+                assert!(r.right <= s.mon.rect.right && r.left >= s.mon.rect.left, "{name}: за краем экрана");
+                capture::grab_rect(&s.mon, r).unwrap().save(std::env::temp_dir().join("rustshoter-shots").join(format!("live-{name}.png"))).unwrap();
+                r
+            })
+        }
+        let on = |f: fn(&RecordPanel)| S.with(|c| change(c.borrow_mut().as_mut().unwrap(), f));
+        after(100, || {
+            let mon = capture::monitor_under_cursor();
+            let (w, h) = (mon.rect.width() as u32, mon.rect.height() as u32);
+            let area = (w - 500, h / 4, 480, h / 4);
+            overlay::place_next(mon.rect.left, mon.rect.top, 1, 1);
+            let panel = new_panel(&Settings::default()).unwrap();
+            panel.set_has_mic(true);
+            let size = size(&panel, mon.scale);
+            put(&panel, panel_pos(Rect { left: mon.rect.left + area.0 as i32, top: mon.rect.top + area.1 as i32, right: mon.rect.right - 20, bottom: mon.rect.top + (area.1 + area.3) as i32 }, size, mon.rect), size);
+            panel.show().unwrap();
+            S.with(|c| *c.borrow_mut() = Some(Session {
+                state: RecState::Ready, mon, area, rec: None, panel, _frame: None, timer: slint::Timer::default(), note: String::new(), loud: 0,
+                _highlight: None, _camera: None, mic: None, sys: None, choices: Vec::new(), meter: None, levels: slint::Timer::default(), hidden: false,
+            }));
+        });
+        after(700, || { rect("panel-ready"); });
+        slint::Timer::single_shot(Duration::from_millis(800), move || on(|p| p.set_started(true)));
+        slint::Timer::single_shot(Duration::from_millis(1100), move || { rect("panel-rec"); on(|p| p.set_drawing(true)); });
+        slint::Timer::single_shot(Duration::from_millis(1500), move || { rect("panel-draw"); on(|p| p.set_drawing(false)); });
+        after(1900, || { rect("panel-back"); end_session(); let _ = slint::quit_event_loop(); });
+        slint::run_event_loop_until_quit().unwrap();
+    }
+
+    /// Панель считает ширину сама, до вёрстки: числа должны сойтись с кнопками, иначе справа пусто или кнопка срезана.
+    #[test]
+    fn panel_width_fits_buttons() {
+        crate::test_ui::init();
+        let p = super::RecordPanel::new().unwrap();
+        p.window().set_size(slint::PhysicalSize::new(700, 60));
+        p.show().unwrap();
+        for bits in 0..64 {
+            let on = |b: i32| bits & (1 << b) != 0;
+            p.set_draw_only(on(0));
+            p.set_started(on(1) && !on(0));
+            p.set_drawing(on(2) && on(1) && !on(0));
+            p.set_has_mic(on(3));
+            p.set_has_sys(on(4));
+            p.set_can_switch(on(5));
+            p.set_time(if on(4) { "1:02:05" } else { "00:00" }.into());
+            // условные кнопки появляются в первый проход, их вёрстка — во второй
+            for _ in 0..2 { crate::test_ui::render(700, 60); }
+            assert!((p.get_need_w() - p.get_laid_w()).abs() < 0.1, "{bits:06b}: {} и {}", p.get_need_w(), p.get_laid_w());
+        }
+    }
 
     #[test]
     fn panel_below_or_inside() {

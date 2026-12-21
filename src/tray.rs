@@ -13,8 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[path = "tray_actions.rs"] mod commands;
 pub use commands::TrayCmd;
-use commands::{MENU, MODES};
-#[path = "tray_menu.rs"] mod themed_menu;
+use commands::MENU;
 
 const CLASS: &str = "RustShoter.tray";
 const WM_TRAY: u32 = WM_APP + 1;
@@ -30,8 +29,6 @@ thread_local! {
     static SILENT: Cell<bool> = const { Cell::new(false) };
     static RECORDING: Cell<bool> = const { Cell::new(false) };
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
-    // найденная новая версия: тогда в меню появляется пункт «Доступна версия …»
-    static UPDATE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 
@@ -85,7 +82,25 @@ pub fn wait_gone() {
 
 /// Показывать ли в меню «Установить в систему».
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
-pub fn set_update(version: Option<String>) { UPDATE.with(|u| *u.borrow_mut() = version); }
+
+/// Пункты для показа: номер, текст, сочетание, включён ли («Тихий режим», идёт запись); номер 0 — черта.
+/// `full` — всё меню, иначе только способы съёмки, то есть всё до первой черты.
+pub fn rows(full: bool) -> Vec<(usize, String, String, bool)> {
+    let keys = crate::settings_ui::hotkey_list(&crate::flow::settings().hotkeys);
+    let recording = RECORDING.with(Cell::get);
+    MENU.iter()
+        .take_while(|(id, ..)| full || *id != 0)
+        .filter(|(_, _, cmd, _)| *cmd != Some(TrayCmd::Install) || CAN_INSTALL.with(Cell::get))
+        .map(|&(id, text, cmd, key)| {
+            // во время записи тот же пункт её останавливает — и называется так
+            let stop = cmd == Some(TrayCmd::Video) && recording;
+            let on = stop || cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
+            (id, if stop { "Остановить запись" } else { text }.to_string(), key.map_or(String::new(), |k| keys[k].clone()), on)
+        }).collect()
+}
+
+/// Команда пункта меню.
+pub fn command(id: usize) -> Option<TrayCmd> { MENU.iter().find(|r| r.0 == id && id != 0).and_then(|r| r.2) }
 
 /// Попросить уже запущенную копию выйти и подождать до 3 с, пока её окно исчезнет.
 pub fn ask_running_to_quit() {
@@ -144,7 +159,7 @@ pub fn set_recording(on: bool) {
     if !h.is_null() { unsafe { set_icon(h, NIM_MODIFY) }; }
 }
 
-/// Светлая панель задач → тёмный значок, тёмная → белый; и тема меню трея.
+/// Светлая панель задач → тёмный значок, тёмная → белый.
 fn light_taskbar() -> bool {
     let (key, val) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
     let (mut v, mut n) = (0u32, 4u32);
@@ -209,67 +224,29 @@ pub fn remove() {
 }
 
 /// Команду выполняем после текущего сообщения: изнутри оконной процедуры Slint не трогаем.
-fn send(cmd: TrayCmd) {
+pub fn send(cmd: TrayCmd) {
     slint::Timer::single_shot(Duration::ZERO, move || HANDLER.with(|h| if let Some(f) = h.borrow().as_ref() { f(cmd) }));
 }
 
-/// Меню в цвет панели задач, как у значков Windows. Документированного способа нет: uxtheme.dll
-/// по номерам — 135 SetPreferredAppMode (2 — тёмные, 3 — светлые), 136 FlushMenuThemes. Нет функций — меню светлое.
-fn theme_menus() {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let dll = wide("uxtheme.dll");
-    // SAFETY: системная библиотека; сигнатуры функций по номерам стабильны с Windows 10 1903
+/// Высокая контрастность: цвета там задаёт Windows — показываем её собственное меню.
+fn high_contrast() -> bool {
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    // SAFETY: простая C-структура, размер указан
     unsafe {
-        let m = LoadLibraryW(dll.as_ptr());
-        if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) {
-            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-            set(if light_taskbar() { 3 } else { 2 });
-        }
-        if let Some(f) = GetProcAddress(m, 136usize as *const u8) {
-            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
-            flush();
-        }
+        let mut h: HIGHCONTRASTW = std::mem::zeroed();
+        h.cbSize = size_of::<HIGHCONTRASTW>() as u32;
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, (&mut h as *mut HIGHCONTRASTW).cast(), 0) != 0 && h.dwFlags & HCF_HIGHCONTRASTON != 0
     }
 }
 
-unsafe fn menu(h: HWND) {
-    let high_contrast = themed_menu::system_menu_required();
-    if !high_contrast {
-        let mut anchor = POINT { x: 0, y: 0 };
-        // SAFETY: local output pointer; no settings or input changes.
-        unsafe { GetCursorPos(&mut anchor); }
-        let state = themed_menu::State { dark: crate::settings_ui::ui_dark(),
-            silent: SILENT.with(Cell::get), recording: RECORDING.with(Cell::get), can_install: CAN_INSTALL.with(Cell::get) };
-        let keys = crate::settings_ui::hotkey_list(&crate::flow::settings().hotkeys);
-        // SAFETY: owner belongs to this UI thread; existing commands are dispatched after dismissal.
-        if let Ok(command) = unsafe { themed_menu::show(windows::Win32::Foundation::HWND(h), windows::Win32::Foundation::POINT { x: anchor.x, y: anchor.y }, state, keys, UPDATE.with(|u| u.borrow().clone())) } {
-            if let Some(command) = command { send(command); }
-            return;
-        }
-        theme_menus();
-    }
+unsafe fn system_menu(h: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        let keys = crate::settings_ui::hotkey_list(&crate::flow::settings().hotkeys);
-        // после таба — сочетание справа
-        let with_key = |text: &str, key: Option<usize>| match key.map(|k| &keys[k]) { Some(k) if !k.is_empty() => format!("{text}\t{k}"), _ => text.to_string() };
-        for &(id, text, cmd, key) in MENU {
+        for (id, text, key, on) in rows(true) {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
-            if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
-            let update = UPDATE.with(|u| u.borrow().clone());
-            if cmd == Some(TrayCmd::Update) && update.is_none() { continue; }
-            let checked = cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
-            // во время записи тот же пункт её останавливает — и называется так
-            let t = wide(&if cmd == Some(TrayCmd::Video) && RECORDING.with(Cell::get) { with_key("Остановить запись", key) }
-                else if let (Some(TrayCmd::Update), Some(v)) = (cmd, &update) { format!("Доступна версия {v}") } else { with_key(text, key) });
-            AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
-            if id == commands::TILES {
-                let sub = CreatePopupMenu();
-                for &(mid, mtext, _, mkey) in MODES { let mt = wide(&with_key(mtext, mkey)); AppendMenuW(sub, MF_STRING, mid, mt.as_ptr()); }
-                let st = wide("Режим скриншота");
-                AppendMenuW(m, MF_POPUP, sub as usize, st.as_ptr());
-            }
+            // после таба — сочетание справа
+            let t = wide(&if key.is_empty() { text } else { format!("{text}\t{key}") });
+            AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, id, t.as_ptr());
         }
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
@@ -277,21 +254,17 @@ unsafe fn menu(h: HWND) {
         let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
         DestroyMenu(m);
         PostMessageW(h, WM_NULL, 0, 0); // MSDN: иначе меню при следующем вызове может не закрыться
-        if let Some(cmd) = commands::find(id).and_then(|e| e.2) { send(cmd); }
+        if let Some(cmd) = command(id) { send(cmd); }
     }
 }
 
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if matches!(msg, WM_MEASUREITEM | WM_DRAWITEM) {
-        // SAFETY: these messages provide the matching Win32 owner-draw structures.
-        if let Some(result) = unsafe { themed_menu::handle(msg, windows::Win32::Foundation::LPARAM(l)) } { return result.0; }
-    }
     match msg {
         WM_SHOW => send(TrayCmd::Settings),
         WM_EXIT => send(TrayCmd::Quit),
         WM_TRAY => match l as u32 {
             WM_LBUTTONUP => send(TrayCmd::Click),
-            WM_RBUTTONUP => unsafe { menu(h) },
+            WM_RBUTTONUP => if high_contrast() { unsafe { system_menu(h) } } else { send(TrayCmd::Menu) },
             // NIN_BALLOONUSERCLICK
             0x405 => if let Some(f) = TOAST_FILE.with(|f| f.borrow_mut().take()) { crate::actions::show_in_folder(&f); },
             _ => {}
@@ -301,4 +274,22 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
         _ => return unsafe { DefWindowProcW(h, msg, w, l) },
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_rows_follow_state() {
+        let ids = |full| rows(full).iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(ids(false), [21, 22, 23, 24, 16, 2, 15], "левая кнопка — только съёмка");
+        assert!(ids(true).ends_with(&[0, 8]) && !ids(true).contains(&9), "установленной программе не предлагаем установку");
+        SILENT.with(|s| s.set(true));
+        RECORDING.with(|r| r.set(true));
+        let on: Vec<_> = rows(true).into_iter().filter(|r| r.3).map(|r| r.1).collect();
+        assert_eq!(on, ["Остановить запись", "Тихий режим"]);
+        // у каждого пункта есть команда
+        assert!(rows(true).iter().all(|r| r.0 == 0 || command(r.0).is_some()));
+    }
 }

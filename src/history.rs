@@ -16,6 +16,13 @@ pub fn list_in(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Когда сделан снимок, по имени файла: «21.12, 10:42».
+pub fn taken(p: &Path) -> String {
+    let name = p.file_stem().unwrap_or_default().to_string_lossy();
+    let Some(t) = name.get(..15).and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y%m%d-%H%M%S").ok()) else { return String::new() };
+    t.format("%d.%m, %H:%M").to_string()
+}
+
 /// Положить снимок в историю и удалить старые сверх `KEEP`.
 pub fn add_to(dir: &Path, img: &RgbaImage) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -38,6 +45,12 @@ pub fn add(img: &RgbaImage) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_from_file_name() {
+        assert_eq!(taken(Path::new(r"C:\h\20261221-104205-123-000.png")), "21.12, 10:42");
+        assert_eq!(taken(Path::new("чужой файл.png")), "");
+    }
 
     #[test]
     fn keeps_only_newest_twenty() {
