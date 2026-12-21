@@ -103,9 +103,12 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
     Ok(Some(path))
 }
 
-/// PNG во временную папку и системная команда «Печать» для него.
+/// Картинка для печати. Удалить сразу нельзя — её ещё читает печать; уберёт следующий запуск.
+pub fn print_file() -> PathBuf { rustshoter::history::dir().with_file_name("print.png") }
+
+/// PNG в папку программы и системная команда «Печать» для него.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
-    let p = std::env::temp_dir().join(format!("RustShoter-print-{}.png", std::process::id()));
+    let p = print_file();
     std::fs::write(&p, output::encode(img, ImageFormat::Png, 90)?).map_err(|e| e.to_string())?;
     if !shell("print", &p.to_string_lossy()) { return Err("нет программы для печати картинок".into()); }
     Ok(())

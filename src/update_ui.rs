@@ -58,9 +58,13 @@ pub fn install_pending() {
     let Some((url, exe)) = PENDING.with(|p| p.borrow_mut().take()) else { return };
     BUSY.with(|b| b.set(true));
     set_update(Update::Loading, "Скачиваю обновление", 0.0);
+    // в Program Files пишет только администратор: качает и подменяет копия с правами
+    let by_admin = crate::install::in_program_files() && !rustshoter::winsys::is_elevated();
     std::thread::spawn(move || {
         let mut shown = u64::MAX;
-        let r = update::https_get(&url, |done, total| {
+        let r = if by_admin {
+            if crate::install::ask_admin("update") { Ok(exe) } else { Err("нет разрешения Windows или связи с GitHub".into()) }
+        } else { update::https_get(&url, |done, total| {
             // в окно — только когда сменился процент (или мегабайт, если размер неизвестен)
             let step = if total > 0 { done * 100 / total } else { done >> 20 };
             if step == shown { return; }
@@ -68,7 +72,7 @@ pub fn install_pending() {
             let text = if total > 0 { format!("Скачиваю: {:.1} из {:.1} МБ", mb(done), mb(total)) } else { format!("Скачиваю: {:.1} МБ", mb(done)) };
             let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
             let _ = slint::invoke_from_event_loop(move || set_update(Update::Loading, &text, frac));
-        }).and_then(|b| update::swap_in(&exe, &b)).map(|()| exe);
+        }).and_then(|b| update::swap_in(&exe, &b)).map(|()| exe) };
         let _ = slint::invoke_from_event_loop(move || {
             BUSY.with(|b| b.set(false));
             let e = match r {

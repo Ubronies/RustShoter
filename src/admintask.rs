@@ -7,7 +7,7 @@ use std::process::Command;
 pub const NAME: &str = "RustShoter Admin";
 /// задача запускает копию с этим ключом: она ждёт, пока прошлая копия уйдёт
 pub const AFTER_ARG: &str = "--after";
-/// `--admin-task on|off`: создать или удалить задачу (запускается через UAC)
+/// `--admin-task on|off|update`: то, для чего нужны права администратора (`install::as_admin`), запускается через UAC
 pub const TASK_ARG: &str = "--admin-task";
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW: без мелькающей консоли
 
@@ -40,7 +40,8 @@ fn schtasks(args: &[&str]) -> Result<(), String> {
 /// Создать (или заменить) задачу для этого exe и текущего пользователя. Нужны права администратора.
 pub fn create(exe: &std::path::Path) -> Result<(), String> {
     let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").map_err(|e| e.to_string())?);
-    let path = std::env::temp_dir().join("RustShoter-admin-task.xml");
+    // рядом с exe, а не во временной папке: там файл до чтения могла бы подменить любая программа
+    let path = exe.with_file_name("task.xml");
     // schtasks ждёт XML в UTF-16 с BOM
     let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(xml(&exe.to_string_lossy(), &user).encode_utf16().flat_map(u16::to_le_bytes)).collect();
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;

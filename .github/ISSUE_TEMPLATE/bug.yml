@@ -14,7 +14,7 @@ body:
     attributes:
       label: Версия RustShoter
       description: Слева внизу в окне настроек.
-      placeholder: 0.7.0
+      placeholder: 0.7.1
     validations:
       required: true
   - type: dropdown

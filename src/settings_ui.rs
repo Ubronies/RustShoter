@@ -321,14 +321,13 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         // UAC ждём не в потоке окна
         std::thread::spawn(move || {
             let elevated = winsys::is_elevated();
-            let ok = if elevated {
-                let exe = crate::install::installed_exe();
-                if on { rustshoter::admintask::create(&exe) } else { rustshoter::admintask::delete() }.is_ok()
+            let ok = if !crate::install::is_installed() {
+                true // переносной копии задача не нужна: выбор сработает, когда её установят
             } else if on {
-                std::env::current_exe().ok().and_then(|e| winsys::run_elevated(&e, &format!("{} on", rustshoter::admintask::TASK_ARG))) == Some(0)
+                crate::install::ask_admin("on")
             } else {
                 // shortcut: выключение без прав не удаляет задачу (лишнее окно UAC) — она просто не используется
-                true
+                !elevated || rustshoter::admintask::delete().is_ok()
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if !ok { tray::toast("RustShoter", "Не получилось: права администратора не выданы"); return; }

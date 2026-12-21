@@ -100,6 +100,16 @@ pub fn latest() -> Result<Option<Release>, String> {
 
 fn old_path(exe: &Path) -> PathBuf { exe.with_extension("exe.old") }
 
+/// Что остаётся рядом с `exe` после обновления.
+pub fn leftovers(exe: &Path) -> [PathBuf; 2] { [old_path(exe), exe.with_extension("exe.new")] }
+
+/// Скачать последний релиз и поставить на место `exe`. Адрес узнаём сами: копии с правами администратора
+/// нельзя верить тому, что ей передали.
+pub fn install_latest(exe: &Path) -> Result<(), String> {
+    let rel = latest()?.filter(|r| is_newer(&r.version, env!("CARGO_PKG_VERSION"))).ok_or("новее версии нет")?;
+    swap_in(exe, &https_get(&rel.exe_url.ok_or("в выпуске нет файла программы")?, |_, _| {})?)
+}
+
 /// Новый exe на место `exe`: текущий → `.old` (запущенный exe переименовать можно, удалить — нет).
 pub fn swap_in(exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
     // exe Windows начинается с «MZ»: страница с ошибкой вместо файла не заменит программу
@@ -120,11 +130,6 @@ pub fn swap_in(exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
 /// Новая версия не запустилась — вернуть прежнюю на место.
 pub fn roll_back(exe: &Path) -> Result<(), String> {
     std::fs::rename(exe, exe.with_extension("exe.new")).and_then(|()| std::fs::rename(old_path(exe), exe)).map_err(|e| e.to_string())
-}
-
-/// На старте: убрать `.old` и `.new`, оставшиеся от прошлого обновления.
-pub fn cleanup(exe: &Path) {
-    for p in [old_path(exe), exe.with_extension("exe.new")] { let _ = std::fs::remove_file(p); }
 }
 
 #[cfg(test)]
@@ -169,8 +174,7 @@ mod tests {
         roll_back(&exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZold");
         swap_in(&exe, &new).unwrap();
-        cleanup(&exe);
-        assert!(!old_path(&exe).exists());
+        assert_eq!(leftovers(&exe).map(|p| p.exists()), [true, false], "прошлую версию уберёт install::remove_later");
         // мусор вместо exe — программа не тронута
         assert!(swap_in(&exe, b"<html>not found</html>").is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), new);
