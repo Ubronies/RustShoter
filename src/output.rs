@@ -29,15 +29,25 @@ pub fn encode(img: &RgbaImage, fmt: ImageFormat, jpeg_quality: u8) -> Result<Vec
     Ok(out)
 }
 
+/// Буфер обмена на миг отбирают другие программы (менеджеры буфера, удалённый рабочий стол) — пробуем четыре раза.
+fn clipboard(mut put: impl FnMut(&mut arboard::Clipboard) -> Result<(), arboard::Error>) -> Result<(), String> {
+    let mut go = || arboard::Clipboard::new().and_then(|mut c| put(&mut c));
+    for _ in 0..3 {
+        if go().is_ok() { return Ok(()); }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    go().map_err(|e| format!("буфер обмена: {e}"))
+}
+
 pub fn to_clipboard(img: &RgbaImage) -> Result<(), String> {
-    let data = arboard::ImageData { width: img.width() as usize, height: img.height() as usize, bytes: img.as_raw().into() };
-    arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| format!("буфер обмена: {e}"))
+    let (width, height) = (img.width() as usize, img.height() as usize);
+    clipboard(|c| c.set_image(arboard::ImageData { width, height, bytes: img.as_raw().into() }))
 }
 
 /// Файл в буфер обмена (как «Копировать» в Проводнике): вставляется в мессенджер, письмо, папку.
 pub fn file_to_clipboard(path: &std::path::Path) -> Result<(), String> {
     // file_list в arboard добавляет файл к прежнему содержимому: без очистки вставлялось бы старое
-    arboard::Clipboard::new().and_then(|mut c| { c.clear()?; c.set().file_list(&[path]) }).map_err(|e| format!("буфер обмена: {e}"))
+    clipboard(|c| { c.clear()?; c.set().file_list(&[path]) })
 }
 
 /// Файл в папке скриншотов по шаблону имени; папку создаёт, существующие файлы не затирает.

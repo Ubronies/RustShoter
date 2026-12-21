@@ -84,7 +84,8 @@ export global Cfg {
     callback open-release();
     callback open-url(string);
     callback set-name(string);
-    pure callback preview-name(string) -> string;
+    // шаблон и формат файла (номер в списке)
+    pure callback preview-name(string, int) -> string;
     pure callback bad-chars(string) -> string;
 }
 
@@ -160,61 +161,64 @@ component HotkeyRow inherits Row {
     in property <string> about;
     property <HotkeyInfo> info: Cfg.hotkeys[index];
     property <bool> recording: Cfg.recording == index;
-    property <bool> hot: !recording && (t.has-hover || fs.has-focus || rs.has-hover || cl.has-hover);
+    property <bool> hot: !recording && (over.has-hover || fs.has-focus);
     function start() { Cfg.recording = root.index; fs.focus(); Cfg.record-start(root.index); }
-    hint: info.error != "" ? info.error : about;
-    bad: info.error != "";
-    HorizontalLayout {
-        spacing: 2px;
-        rs := KeyButton {
-            visible: root.hot && root.info.reset != "";
-            glyph: "\u{E777}"; label: "Вернуть " + root.info.reset;
-            clicked => { Cfg.reset-hotkey(root.index); }
-        }
-        cl := KeyButton {
-            visible: root.hot && root.info.keys.length > 0;
-            glyph: "\u{E711}"; label: "Очистить";
-            clicked => { Cfg.clear-hotkey(root.index); }
-        }
-        Rectangle {
-            height: 30px;
-            width: max(80px, root.recording || root.info.keys.length == 0 ? word.preferred-width + (root.recording ? 20px : 0px) : caps.preferred-width);
-            border-radius: Theme.radius-control;
-            border-width: root.recording ? Theme.hair : 0px;
-            border-color: Theme.accent;
-            accessible-role: button;
-            accessible-label: root.title + ": сочетание клавиш";
-            accessible-action-default => { root.start(); }
-            t := TouchArea { mouse-cursor: pointer; clicked => { root.start(); } }
-            word := Text {
-                x: parent.width - self.width - (root.recording ? 10px : 0px);
-                visible: root.recording || root.info.keys.length == 0;
-                text: root.recording ? "Нажмите сочетание…" : "Не задано";
-                color: root.recording ? Theme.accent : Theme.secondary;
-                font-family: Theme.font; font-size: Theme.small;
+    hint: recording ? "Буквы и цифры — вместе с Ctrl, Alt или Win. Esc — отмена" : info.error != "" ? info.error : about;
+    bad: !recording && info.error != "";
+    // мышь над всей группой: по отдельности кнопка исчезала, пока до неё вели через просвет
+    over := TouchArea {
+        HorizontalLayout {
+            spacing: 2px;
+            rs := KeyButton {
+                visible: root.hot && root.info.reset != "";
+                glyph: "\u{E777}"; label: "Вернуть " + root.info.reset;
+                clicked => { Cfg.reset-hotkey(root.index); }
             }
-            caps := Keycaps { x: parent.width - self.width; width: self.preferred-width; visible: !root.recording; keys: root.info.keys; }
-            fs := FocusScope {
-                focus-on-click: false;
-                key-pressed(ev) => {
-                    if !root.recording {
-                        if ev.text == Key.Return || ev.text == Key.Space { root.start(); return accept; }
-                        return reject;
-                    }
-                    if ev.text == Key.Escape { Cfg.recording = -1; Cfg.record-stop(); return accept; }
-                    Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
-                    accept
+            cl := KeyButton {
+                visible: root.hot && root.info.keys.length > 0;
+                glyph: "\u{E711}"; label: "Очистить";
+                clicked => { Cfg.clear-hotkey(root.index); }
+            }
+            Rectangle {
+                height: 30px;
+                width: max(80px, root.recording || root.info.keys.length == 0 ? word.preferred-width + (root.recording ? 20px : 0px) : caps.preferred-width);
+                border-radius: Theme.radius-control;
+                border-width: root.recording ? Theme.hair : 0px;
+                border-color: Theme.accent;
+                accessible-role: button;
+                accessible-label: root.title + ": сочетание клавиш";
+                accessible-action-default => { root.start(); }
+                t := TouchArea { mouse-cursor: pointer; clicked => { root.start(); } }
+                word := Text {
+                    x: parent.width - self.width - (root.recording ? 10px : 0px);
+                    visible: root.recording || root.info.keys.length == 0;
+                    text: root.recording ? "Нажмите сочетание…" : "Не задано";
+                    color: root.recording ? Theme.accent : Theme.secondary;
+                    font-family: Theme.font; font-size: Theme.small;
                 }
-                // PrtScr Windows присылает только отпусканием
-                key-released(ev) => {
-                    if ev.text == Key.SysReq && root.recording {
+                caps := Keycaps { x: parent.width - self.width; width: self.preferred-width; visible: !root.recording; keys: root.info.keys; }
+                fs := FocusScope {
+                    focus-on-click: false;
+                    key-pressed(ev) => {
+                        if !root.recording {
+                            if ev.text == Key.Return || ev.text == Key.Space { root.start(); return accept; }
+                            return reject;
+                        }
+                        if ev.text == Key.Escape { Cfg.recording = -1; Cfg.record-stop(); return accept; }
                         Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
+                        accept
                     }
-                    accept
+                    // PrtScr Windows присылает только отпусканием
+                    key-released(ev) => {
+                        if ev.text == Key.SysReq && root.recording {
+                            Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
+                        }
+                        accept
+                    }
+                    changed has-focus => { if !self.has-focus && root.recording { Cfg.recording = -1; Cfg.record-stop(); } }
                 }
-                changed has-focus => { if !self.has-focus && root.recording { Cfg.recording = -1; Cfg.record-stop(); } }
+                FocusRing { show: fs.has-focus && !root.recording; x: -4px; width: parent.width + 8px; }
             }
-            FocusRing { show: fs.has-focus && !root.recording; x: -4px; width: parent.width + 8px; }
         }
     }
 }
@@ -265,7 +269,7 @@ component FilesPage inherits VerticalLayout {
         }
     }
     if Cfg.also-save: Row {
-        title: "Имя файла"; hint: Cfg.preview-name(Cfg.shot-name);
+        title: "Имя файла"; hint: Cfg.preview-name(Cfg.shot-name, Cfg.format);
         Button { text: "Изменить"; clicked => { root.edit-name(); } }
     }
     Row {
@@ -366,7 +370,7 @@ component ProgramPage inherits VerticalLayout {
     }
     if Cfg.admin-member: Row {
         title: "С правами администратора"; hint: "PrtScr работает и поверх окон, запущенных от администратора. Windows спросит один раз";
-        Toggle { label: "С правами администратора"; on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
+        Toggle { label: "С правами администратора"; on: Cfg.admin-start; toggled(v) => { Cfg.set-admin-start(v); } }
     }
     Row {
         title: "Клик по значку в трее";
@@ -407,7 +411,7 @@ component ProgramPage inherits VerticalLayout {
             VerticalLayout { alignment: center; Image { source: @image-url("assets/crab.svg"); width: 16px; height: 12px; } }
         }
         VerticalLayout { alignment: center; Link { text: "Исходный код"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter"); } } }
-        VerticalLayout { alignment: center; Link { text: "Сообщить об ошибке"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new"); } } }
+        VerticalLayout { alignment: center; Link { text: "Сообщить об ошибке"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new/choose"); } } }
     }
 }
 
@@ -422,53 +426,59 @@ component NameDialog inherits Rectangle {
     border-bottom-left-radius: Theme.radius;
     border-bottom-right-radius: Theme.radius;
     TouchArea {}
-    Rectangle {
-        width: 560px;
-        height: dl.preferred-height;
-        background: Theme.card;
-        border-radius: Theme.radius;
-        dl := VerticalLayout {
-            padding: 24px;
-            spacing: 14px;
-            Heading { text: "Имя файла"; font-size: 18px; }
-            ComboBox {
-                label: "Готовые варианты"; options: Cfg.preset-names; selected: -1; other: "Готовые варианты";
-                horizontal-stretch: 1;
-                chosen(i) => { root.template = Cfg.preset-templates[i]; f.text = root.template; }
-            }
-            f := Field {
-                text: root.template;
-                edited(t) => { root.template = t; }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                for b in [
-                    { label: "Дата", ins: "{YYYY}-{MM}-{DD}" },
-                    { label: "Время", ins: "{hh}-{mm}-{ss}" },
-                    { label: "Номер", ins: "{n}" },
-                    { label: "Название окна", ins: "{w}" },
-                ]: Button {
-                    text: b.label;
-                    clicked => { root.template = root.template + (root.template == "" ? "" : " ") + b.ins; f.text = root.template; }
+    init => { f.start(); }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(ev) => { if ev.text == Key.Escape { root.done(); return accept; } reject }
+        Rectangle {
+            width: 560px;
+            height: dl.preferred-height;
+            background: Theme.card;
+            border-radius: Theme.radius;
+            dl := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                Heading { text: "Имя файла"; font-size: 18px; }
+                ComboBox {
+                    label: "Готовые варианты"; options: Cfg.preset-names; selected: -1; other: "Готовые варианты";
+                    horizontal-stretch: 1;
+                    chosen(i) => { root.template = Cfg.preset-templates[i]; f.text = root.template; }
+                }
+                f := Field {
+                    text: root.template;
+                    edited(t) => { root.template = t; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for b in [
+                        { label: "Дата", ins: "{YYYY}-{MM}-{DD}" },
+                        { label: "Время", ins: "{hh}-{mm}-{ss}" },
+                        { label: "Номер", ins: "{n}" },
+                        { label: "Название окна", ins: "{w}" },
+                    ]: Button {
+                        text: b.label;
+                        clicked => { root.template = root.template + (root.template == "" ? "" : " ") + b.ins; f.text = root.template; }
+                    }
+                }
+                Caption {
+                    text: root.bad != "" ? "Нельзя в имени файла: " + root.bad : "Получится " + (root.video ? Cfg.preview-video(root.template) : Cfg.preview-name(root.template, Cfg.format));
+                    color: root.bad != "" ? Theme.red : Theme.secondary;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Отмена"; clicked => { root.done(); } }
+                    Button {
+                        text: "Сохранить"; primary: true;
+                        enabled: root.bad == "" && root.template != "";
+                        clicked => { if root.video { Cfg.set-video-name(root.template); } else { Cfg.set-name(root.template); } root.done(); }
+                    }
                 }
             }
-            Caption {
-                text: root.bad != "" ? "Нельзя в имени файла: " + root.bad : "Получится " + (root.video ? Cfg.preview-video(root.template) : Cfg.preview-name(root.template));
-                color: root.bad != "" ? Theme.red : Theme.secondary;
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 8px;
-                Button { text: "Отмена"; clicked => { root.done(); } }
-                Button {
-                    text: "Сохранить"; primary: true;
-                    enabled: root.bad == "" && root.template != "";
-                    clicked => { if root.video { Cfg.set-video-name(root.template); } else { Cfg.set-name(root.template); } root.done(); }
-                }
-            }
+            Edge {}
         }
-        Edge {}
     }
 }
 
@@ -519,6 +529,8 @@ export component SettingsWindow inherits Window {
     out property <bool> fits: body.preferred-height <= content.height && menu.preferred-height <= content.height;
     property <bool> naming;
     property <bool> naming-video;
+    // поле сочетания исчезает вместе с разделом и потерю клавиатуры не замечает — вернуть горячие клавиши надо самим
+    changed page => { if Cfg.recording >= 0 { Cfg.recording = -1; Cfg.record-stop(); } }
     // пасхалка: семь щелчков по значку в шапке
     property <int> clicks;
     property <bool> egg;

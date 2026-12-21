@@ -43,15 +43,15 @@ fn main() {
         // нас запустила задача: прошлая копия как раз уходит
         tray::wait_gone();
     } else if restart_as_admin() {
+        // ключи до копии с правами администратора не доходят — показать окно просим её саму
+        let show = args.iter().any(|a| a == install::SETTINGS_ARG || a == install::ABOUT_ARG);
+        let _ = show && (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); tray::ask_to_show() });
         return;
     }
     if !tray::single() { return; }
     rustshoter::log::start();
     let panic = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| { rustshoter::log::line(&format!("сбой: {p}")); panic(p) }));
-    if rustshoter::settings::migrate_old_name() {
-        let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
-    }
     if install::is_installed() {
         // версия в «Приложениях» и путь автозапуска — к этой копии
         install::refresh_icons_if_updated();
@@ -99,11 +99,12 @@ fn main() {
         TrayCmd::ToggleSilent => {
             flow::update(|s| s.silent = !s.silent);
             tray::set_silent(flow::settings().silent);
+            settings_ui::refresh();
         }
-        TrayCmd::Install => match install::install().and_then(|exe| { tray::release(); install::launch(&exe, install::SETTINGS_ARG) }) {
-            Ok(()) => tray::exit_now(),
-            Err(e) => tray::toast("RustShoter", &format!("Не установилось: {e}")),
-        },
+        TrayCmd::Install => {
+            let e = match install::install() { Ok(exe) => tray::hand_over(|| install::launch(&exe, install::SETTINGS_ARG)), Err(e) => e };
+            tray::toast("RustShoter", &format!("Не установилось: {e}"));
+        }
         TrayCmd::History => history_ui::show(),
         TrayCmd::Quit => { let _ = slint::quit_event_loop(); }
     }});

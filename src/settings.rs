@@ -171,7 +171,13 @@ impl Settings {
     pub fn save(&self) -> io::Result<()> { self.save_to(&Self::path()) }
 
     pub fn load_from(p: &Path) -> Settings {
-        let Ok(text) = std::fs::read_to_string(p) else { return Settings::default() };
+        let read = || std::fs::read_to_string(p);
+        let text = match read() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
+            // файл на миг держит антивирус или архиватор: сбрасывать из-за этого все настройки нельзя
+            Err(_) => (0..5).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); read().ok() }).unwrap_or_default(),
+            Ok(t) => t,
+        };
         match serde_json::from_str::<Settings>(&text) {
             Ok(s) => s.clamped(),
             Err(_) => {
@@ -186,7 +192,7 @@ impl Settings {
     pub fn save_to(&self, p: &Path) -> io::Result<()> {
         if let Some(dir) = p.parent() { std::fs::create_dir_all(dir)?; }
         let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        crate::winsys::write_file(&tmp, &serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
         std::fs::rename(&tmp, p)
     }
 
@@ -195,33 +201,6 @@ impl Settings {
         self.thickness = self.thickness.clamp(1, 20);
         self
     }
-}
-
-/// Имя программы до 0.3.0.
-pub const OLD_NAME: &str = "RustShooter";
-const NAME: &str = "RustShoter";
-
-/// Переезд со старого имени: папки настроек и истории, а папки снимков и видео — если в настройках стояли
-/// они по умолчанию. `true` — настройки переехали (значит, это первый запуск после переименования).
-/// shortcut: старую установку в Programs\RustShooter не переносим (её ставили единицы); убрать переезд через пару версий.
-pub fn migrate_old_name() -> bool {
-    use crate::winsys::*;
-    migrate_in(&known_folder_roaming_appdata(), &known_folder_local_appdata(), &known_folder_pictures(), &known_folder_videos())
-}
-
-fn migrate_in(roaming: &Path, local: &Path, pictures: &Path, videos: &Path) -> bool {
-    let mv = |root: &Path| {
-        let (old, new) = (root.join(OLD_NAME), root.join(NAME));
-        old.exists() && !new.exists() && std::fs::rename(&old, &new).is_ok()
-    };
-    mv(local);
-    if !mv(roaming) { return false; }
-    let p = roaming.join(NAME).join("settings.json");
-    let mut s = Settings::load_from(&p);
-    if s.shots_dir == pictures.join(OLD_NAME) && mv(pictures) { s.shots_dir = pictures.join(NAME); }
-    if s.video_dir == videos.join(OLD_NAME) && mv(videos) { s.video_dir = videos.join(NAME); }
-    let _ = s.save_to(&p);
-    true
 }
 
 #[cfg(test)]
@@ -289,6 +268,18 @@ mod tests {
     }
 
     #[test]
+    fn briefly_locked_file_is_not_reset() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_d, p) = tmp();
+        write(&p, r#"{"silent":true}"#).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let t = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150)); drop(lock); });
+        assert!(Settings::load_from(&p).silent, "настройки прочитаны, как только файл отпустили");
+        t.join().unwrap();
+        assert!(p.exists());
+    }
+
+    #[test]
     fn missing_file_is_default() {
         let (_d, p) = tmp();
         assert_eq!(Settings::load_from(&p), Settings::default());
@@ -324,28 +315,5 @@ mod tests {
         let c = a.clamp_to(1920, 1080).unwrap();
         assert!(c.x as u32 + c.w <= 1920 && c.y as u32 + c.h <= 1080);
         assert!(Area { monitor: "X".into(), x: 5000, y: 0, w: 10, h: 10 }.clamp_to(1920, 1080).is_none());
-    }
-
-    #[test]
-    fn migrates_from_old_name() {
-        let d = tempfile::tempdir().unwrap();
-        let (roam, local, pics, vids) = (d.path().join("r"), d.path().join("l"), d.path().join("p"), d.path().join("v"));
-        for x in [&roam, &local, &pics, &vids] { std::fs::create_dir_all(x.join("RustShooter")).unwrap(); }
-        let mut old = Settings::default();
-        old.shots_dir = pics.join("RustShooter");
-        old.video_dir = d.path().join("custom");
-        old.thickness = 7;
-        old.save_to(&roam.join("RustShooter").join("settings.json")).unwrap();
-        std::fs::write(local.join("RustShooter").join("h.png"), b"x").unwrap();
-
-        assert!(migrate_in(&roam, &local, &pics, &vids));
-        let s = Settings::load_from(&roam.join("RustShoter").join("settings.json"));
-        assert_eq!(s.thickness, 7, "настройки переехали");
-        assert_eq!(s.shots_dir, pics.join("RustShoter"), "папка снимков по умолчанию переименована");
-        assert!(pics.join("RustShoter").exists() && !pics.join("RustShooter").exists());
-        assert_eq!(s.video_dir, d.path().join("custom"), "своя папка видео не тронута");
-        assert!(vids.join("RustShooter").exists());
-        assert!(local.join("RustShoter").join("h.png").exists(), "история переехала");
-        assert!(!migrate_in(&roam, &local, &pics, &vids), "второй раз — нечего переносить");
     }
 }

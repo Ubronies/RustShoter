@@ -192,6 +192,7 @@ pub fn prepare(shot: &Shot) -> Overlay {
     let (w, h) = (shot.image.width(), shot.image.height());
     let ui = window();
     crate::settings_ui::dress(ui.global::<crate::Theme>());
+    ui.invoke_reset();
     ui.set_done(false);
     ui.set_has_sel(false);
     ui.set_editing(false);
@@ -231,13 +232,13 @@ pub fn reveal(ui: &Overlay) {
     }));
 }
 
-/// Следующее создаваемое окно (закреплённый снимок) родится здесь и такого размера.
 /// Следующее окно родится за экраном, но с кнопкой на панели задач; на место его ставит `frame::show`.
 pub fn place_hidden() {
     TASKBAR.with(|t| t.set(true));
     place_next(-32000, -32000, 940, 620);
 }
 
+/// Следующее создаваемое окно (закреплённый снимок) родится здесь и такого размера.
 pub fn place_next(x: i32, y: i32, w: u32, h: u32) { PLACE.with(|p| p.set(Some((x, y, w, h)))); }
 
 #[cfg(test)]
@@ -275,6 +276,32 @@ mod tests {
         w.dispatch_event(WindowEvent::PointerReleased { position: at(230.0, 230.0), button: PointerEventButton::Left });
         assert_eq!(ui.get_sel(), PxRect { x: 100, y: 100, w: 130, h: 130 });
     }
+    /// Правая кнопка открыла меню, снимок бросили: в следующем меню быть не должно, а выделение работает с первого раза.
+    #[test]
+    fn next_shot_starts_clean() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        ui.show().unwrap();
+        let clean = crate::test_ui::render(400, 300);
+        let w = ui.window();
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(50.0, 50.0), button: PointerEventButton::Right });
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(50.0, 50.0), button: PointerEventButton::Right });
+        assert!(crate::test_ui::render(400, 300) != clean, "меню открылось");
+        ui.invoke_reset();
+        let got = Rc::new(RefCell::new(None));
+        let g = got.clone();
+        ui.on_finished(move |r, _| *g.borrow_mut() = Some(r));
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(100.0, 100.0), button: PointerEventButton::Left });
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(150.0, 140.0) });
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(150.0, 140.0), button: PointerEventButton::Left });
+        assert_eq!(*got.borrow(), Some(PxRect { x: 100, y: 100, w: 51, h: 41 }));
+    }
+
     #[test]
     fn arrows_nudge_frame_and_shift_draws_square() {
         use slint::platform::{Key, PointerEventButton, WindowEvent};

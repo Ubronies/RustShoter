@@ -16,7 +16,6 @@ pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 impl Rect {
     pub fn width(&self) -> i32 { self.right - self.left }
     pub fn height(&self) -> i32 { self.bottom - self.top }
-    pub fn contains(&self, (x, y): (i32, i32)) -> bool { x >= self.left && x < self.right && y >= self.top && y < self.bottom }
 }
 
 impl From<RECT> for Rect {
@@ -28,10 +27,6 @@ impl From<RECT> for Rect {
 pub struct MonitorInfo { pub device: String, pub rect: Rect, pub work: Rect, pub scale: f32 }
 
 pub struct Shot { pub image: RgbaImage, pub origin: (i32, i32) }
-
-pub fn virtual_to_monitor_px(p: (i32, i32), m: &MonitorInfo) -> (u32, u32) {
-    ((p.0 - m.rect.left).max(0) as u32, (p.1 - m.rect.top).max(0) as u32)
-}
 
 pub fn stitch_layout(rects: &[Rect]) -> (Rect, Vec<(u32, u32)>) {
     let Some(first) = rects.first() else { return (Rect::default(), vec![]) };
@@ -110,7 +105,7 @@ struct Gpu { luid: i64, dev: ID3D11Device, ctx: ID3D11DeviceContext }
 
 thread_local! { static GPUS: RefCell<Vec<Gpu>> = const { RefCell::new(Vec::new()) }; }
 
-fn hmon_of(m: &MonitorInfo) -> HMONITOR {
+pub fn hmon_of(m: &MonitorInfo) -> HMONITOR {
     let c = ((m.rect.left + m.rect.right) / 2, (m.rect.top + m.rect.bottom) / 2);
     // SAFETY: точка внутри монитора
     unsafe { MonitorFromPoint(POINT { x: c.0, y: c.1 }, MONITOR_DEFAULTTONEAREST) }
@@ -217,17 +212,18 @@ fn duplicate(gpu: &Gpu, output: &IDXGIOutput6) -> windows::core::Result<(Vec<u8>
 pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> {
     let hmon = hmon_of(m);
     // одна повторная попытка — на случай, если сохранённое устройство «протухло»
-    let (data, w, h, pitch, hdr, turns) = with_gpu(hmon, duplicate).or_else(|_| with_gpu(hmon, duplicate))?;
-    let mut image = turn(frame_to_rgba(&data, w, h, pitch, hdr, &m.device), turns);
-    // у части видеокарт и виртуальных экранов (Parsec, RDP) DXGI на неподвижном экране отдаёт пустой чёрный кадр
-    if is_black(&image) {
-        match grab_gdi(m.rect) {
-            Some(g) => { crate::log::line(&format!("{}: DXGI дал чёрный кадр, снято через GDI", m.device)); image = g; }
-            None => crate::log::line(&format!("{}: DXGI дал чёрный кадр, GDI тоже не снял", m.device)),
-        }
-    }
+    let dxgi = with_gpu(hmon, duplicate).or_else(|_| with_gpu(hmon, duplicate))
+        .map(|(data, w, h, pitch, hdr, turns)| turn(frame_to_rgba(&data, w, h, pitch, hdr, &m.device), turns));
+    // у части видеокарт и виртуальных экранов (Parsec, RDP) DXGI отдаёт пустой чёрный кадр или не работает вовсе
+    let bad = match &dxgi { Ok(i) if is_black(i) => Some("чёрный кадр"), Ok(_) => None, Err(e) => Some(e.as_str()) };
+    let gdi = bad.and_then(|why| {
+        let g = grab_gdi(m.rect);
+        crate::log::line(&format!("{}: DXGI — {why}, {}", m.device, if g.is_some() { "снято через GDI" } else { "GDI тоже не снял" }));
+        g
+    });
+    let mut image = match gdi { Some(g) => g, None => dxgi? };
     if (image.width() as i32, image.height() as i32) != (m.rect.width(), m.rect.height()) {
-        return Err(format!("размер кадра {}x{} (поворот {}°) не совпал с монитором {} {:?}", image.width(), image.height(), turns as u32 * 90, m.device, m.rect));
+        return Err(format!("размер кадра {}x{} не совпал с монитором {} {:?}", image.width(), image.height(), m.device, m.rect));
     }
     if with_cursor {
         if let Some((cur, x, y)) = cursor_image() {
@@ -458,11 +454,5 @@ mod tests {
         let ms = monitors();
         assert!(!ms.is_empty());
         assert!(ms.iter().all(|m| m.rect.width() > 0 && m.device.starts_with(r"\\.\")), "{ms:?}");
-    }
-
-    #[test]
-    fn virtual_to_monitor_px_scaled() {
-        let m = MonitorInfo { device: "B".into(), rect: r(1920, 0, 4800, 1620), work: r(1920, 0, 4800, 1580), scale: 1.5 };
-        assert_eq!(virtual_to_monitor_px((1920 + 300, 150), &m), (300, 150));
     }
 }

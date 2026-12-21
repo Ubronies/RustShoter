@@ -20,8 +20,10 @@ thread_local! {
     static PREVIEW: RefCell<Option<Layered>> = const { RefCell::new(None) };
 }
 
+/// Страница сейчас прокручивается и снимается.
+pub fn is_busy() -> bool { BUSY.with(Cell::get) }
+
 pub fn start() {
-    if overlay::is_open() || BUSY.with(Cell::get) { return; }
     overlay::open(overlay::Mode::Scroll, &flow::settings(), |o| {
         overlay::close();
         let overlay::Outcome::Selected { shot, rect, .. } = o else { return };

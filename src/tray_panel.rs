@@ -60,7 +60,7 @@ fn pick(id: i32) {
     tray::send(cmd);
     if cmd != tray::TrayCmd::ToggleSilent { return hide(); }
     // переключатель остаётся на виду: видно, что он сработал
-    Timer::single_shot(Duration::from_millis(20), || PANEL.with(|p| if let Some(p) = p.borrow().as_ref() { fill(p, FULL.with(Cell::get)); }));
+    Timer::single_shot(Duration::from_millis(20), || PANEL.with(|p| if let Some(p) = p.borrow().as_ref() { fill(p, FULL.with(Cell::get)); p.invoke_grab(); }));
 }
 
 pub fn show(full: bool) {
@@ -88,6 +88,8 @@ pub fn show(full: bool) {
     p.window().set_position(PhysicalPosition::new(x, y));
     p.window().set_size(PhysicalSize::new(px.0 as u32, px.1 as u32));
     let _ = p.show();
+    // строки созданы заново, и клавиатура осталась у пропавшей
+    p.invoke_grab();
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
     // SAFETY: своё окно — на передний план, чтобы клик мимо снимал с него фокус
     unsafe { SetForegroundWindow(overlay::hwnd_of(p.window()) as _) };

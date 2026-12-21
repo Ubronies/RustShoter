@@ -50,6 +50,8 @@ struct Inner {
     sys_level: f32,
     /// на ходу выбрали другие микрофон и звук компьютера
     sources: Option<(Option<String>, Option<String>)>,
+    /// выбранное на ходу устройство не открылось
+    source_error: Option<String>,
     error: Option<String>,
 }
 
@@ -59,6 +61,25 @@ impl Inner {
 }
 
 type Shared = Arc<Mutex<Inner>>;
+
+/// Метка кадра, пришедшего в `ts`, или None — он лишний. Кадры ложатся на сетку с шагом `step`: если отсчитывать
+/// от прошлого кадра, на экране 85 Гц из 60 к/с выходило 42.
+fn slot(due: &mut i64, ts: i64, step: i64) -> Option<i64> {
+    // экран шлёт кадры неровно — чуть раньше срока тоже годится
+    if ts < *due - step / 4 { return None; }
+    let at = if ts - *due > step { ts } else { *due }; // экран стоял — сетка заново от этого кадра
+    *due = at + step;
+    Some(at)
+}
+
+/// Места на диске записи осталось меньше 200 МБ: кодировщик о переполнении молчит и теряет весь файл.
+fn disk_full(path: &Path) -> bool {
+    let dir = crate::winsys::wide(&path.parent().unwrap_or(path).to_string_lossy());
+    let mut free = 0u64;
+    // SAFETY: строка с NUL, выход — u64
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    ok != 0 && free < 200 << 20
+}
 
 struct Job {
     inner: Shared,
@@ -71,6 +92,10 @@ struct Grabber {
     job: Job,
     rs: fr::Resizer,
     tmp: Vec<u8>,
+    /// размер экрана в начале записи
+    screen: Option<(u32, u32)>,
+    /// срок следующего кадра
+    due: i64,
 }
 
 impl Grabber {
@@ -78,6 +103,8 @@ impl Grabber {
     fn convert(&mut self, frame: &mut Frame) -> Result<Vec<u8>, String> {
         let (x, y, w, h) = self.job.crop;
         let out = self.job.out;
+        let now = (frame.width(), frame.height());
+        if *self.screen.get_or_insert(now) != now { return Err("изменилось разрешение экрана".into()); }
         let mut b = frame.buffer_crop(x, y, x + w, y + h).map_err(|e| e.to_string())?;
         let pitch = b.row_pitch() as usize;
         let raw = b.as_raw_buffer();
@@ -105,16 +132,17 @@ impl GraphicsCaptureApiHandler for Grabber {
 
     fn new(ctx: Context<Job>) -> Result<Self, String> {
         let tmp = vec![0; (ctx.flags.out.0 * ctx.flags.out.1 * 4) as usize];
-        Ok(Grabber { job: ctx.flags, rs: fr::Resizer::new(), tmp })
+        Ok(Grabber { job: ctx.flags, rs: fr::Resizer::new(), tmp, screen: None, due: 0 })
     }
 
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<(), String> {
         let ts = {
-            let i = self.job.inner.lock().unwrap();
+            let mut i = self.job.inner.lock().unwrap();
             if i.clock.paused() || i.enc.is_none() { return Ok(()); }
-            let ts = i.clock.active(i.now());
+            // запись считается от первого кадра: захват включается ~0,2 с, и звук, начатый раньше, отставал на столько же
+            if i.last.is_none() { i.clock = Clock::new(i.now()); }
             // чаще fps пресета не пишем
-            if i.last.as_ref().is_some_and(|(t, _)| ts - t < self.job.frame_ticks) { return Ok(()); }
+            let Some(ts) = slot(&mut self.due, i.clock.active(i.now()), self.job.frame_ticks) else { return Ok(()) };
             ts
         };
         // кадр готовим без блокировки: поток звука в это время не ждёт
@@ -123,11 +151,18 @@ impl GraphicsCaptureApiHandler for Grabber {
         match f {
             Ok(f) => {
                 let r = i.enc.as_mut().map(|e| e.send_frame_buffer(&f, ts));
-                if let Some(Err(e)) = r { i.fail(e); }
-                i.last = Some((ts, f));
+                match r {
+                    Some(Err(e)) => i.fail(e),
+                    _ => i.last = Some((ts, f)),
+                }
             }
             Err(e) => i.fail(e),
         }
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), String> {
+        self.job.inner.lock().unwrap().fail("экран отключился");
         Ok(())
     }
 }
@@ -142,13 +177,6 @@ pub struct Recording {
     pub warnings: Vec<String>,
 }
 
-fn hmonitor(m: &MonitorInfo) -> *mut std::ffi::c_void {
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
-    let c = windows_sys::Win32::Foundation::POINT { x: (m.rect.left + m.rect.right) / 2, y: (m.rect.top + m.rect.bottom) / 2 };
-    // SAFETY: без указателей
-    unsafe { MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST) }
-}
-
 impl Recording {
     /// `area` — x, y, ширина, высота в пикселях монитора `mon`.
     pub fn start(mon: &MonitorInfo, area: (u32, u32, u32, u32), s: &Settings, path: PathBuf) -> Result<Recording, String> {
@@ -160,17 +188,27 @@ impl Recording {
         let crop = if w - out.0 <= 1 && h - out.1 <= 1 { (x, y, out.0, out.1) } else { (x, y, w, h) };
         let (_, _, fps, bitrate) = preset::limits(s.video_quality);
         let sound = s.mic.is_some() || s.system_audio.is_some();
-        if let Some(d) = path.parent() { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; }
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            // кодировщик Windows сетевых путей не понимает (и диска, подключённого к сетевой папке, тоже)
+            if std::fs::canonicalize(d).is_ok_and(|p| p.to_string_lossy().starts_with(r"\\?\UNC\")) {
+                return Err("папка для видео лежит в сети. Выберите в настройках папку на этом компьютере".into());
+            }
+        }
         let enc = VideoEncoder::new(
             VideoSettingsBuilder::new(out.0, out.1).sub_type(VideoSettingsSubType::H264).bitrate(bitrate).frame_rate(fps),
             AudioSettingsBuilder::default().sample_rate(audio::RATE).channel_count(2).bit_per_sample(16).bitrate(192_000).disabled(!sound),
             ContainerSettingsBuilder::default(),
             &path,
         )
-        .map_err(|e| format!("кодировщик: {e}"))?;
+        .map_err(|e| {
+            // пустой файл кодировщик создаёт до первой своей ошибки
+            let _ = std::fs::remove_file(&path);
+            format!("Windows не смогла записать область {}×{}: {e}", out.0, out.1)
+        })?;
         let inner = Arc::new(Mutex::new(Inner {
             enc: Some(enc), clock: Clock::new(0), t0: Instant::now(), last: None,
-            audio_sent: 0, mic_muted: false, mic_level: 0.0, sys_level: 0.0, sources: None, error: None,
+            audio_sent: 0, mic_muted: false, mic_level: 0.0, sys_level: 0.0, sources: None, source_error: None, error: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut warnings = Vec::new();
@@ -186,7 +224,7 @@ impl Recording {
             None
         };
 
-        let item = Monitor::from_raw_hmonitor(hmonitor(mon));
+        let item = Monitor::from_raw_hmonitor(crate::capture::hmon_of(mon));
         // Windows 10 не умеет часть настроек захвата — там оставляем системные значения, иначе захват не стартует
         let ok = |f: fn() -> Result<bool, windows_capture::graphics_capture_api::Error>| f().unwrap_or(false);
         let cursor = if !ok(GraphicsCaptureApi::is_cursor_settings_supported) { CursorCaptureSettings::Default }
@@ -233,8 +271,15 @@ impl Recording {
         let i = self.inner.lock().unwrap();
         Duration::from_nanos(i.clock.active(i.now()).max(0) as u64 * 100)
     }
-    /// Кодировщик или захват сломались посреди записи.
-    pub fn error(&self) -> Option<String> { self.inner.lock().unwrap().error.clone() }
+    /// Почему выбранное на ходу устройство молчит; спрашивают один раз.
+    pub fn source_error(&self) -> Option<String> { self.inner.lock().unwrap().source_error.take() }
+    /// Кодировщик или захват сломались посреди записи, либо кончается место: пора останавливать.
+    pub fn error(&self) -> Option<String> {
+        let full = disk_full(&self.path);
+        let mut i = self.inner.lock().unwrap();
+        if full { i.fail("на диске почти не осталось места"); }
+        i.error.clone()
+    }
 
     /// Отменить: остановить и ничего не оставить на диске.
     pub fn cancel(self) {
@@ -256,7 +301,8 @@ impl Recording {
                 // последний кадр ещё раз — длина видео равна длине записи
                 if let Some((t, f)) = &i.last && *t < end { let _ = enc.send_frame_buffer(f, end); }
                 let fin = enc.finish().map_err(|e| e.to_string());
-                outcome(fin, i.error.take(), i.last.is_some())
+                let written = std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0);
+                outcome(fin, i.error.take(), i.last.is_some() && written)
             }
         };
         drop(i);
@@ -283,15 +329,25 @@ fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Op
     let (mut qm, mut qs) = (VecDeque::new(), VecDeque::new());
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
-        if let Some((mic, sys)) = inner.lock().unwrap().sources.take() { m.set(mic); s.set(sys); }
+        let switched = inner.lock().unwrap().sources.take();
+        let asked = switched.is_some();
+        if let Some((mic, sys)) = switched { m.set(mic); s.set(sys); }
         // не открылось — попробует ещё раз через полсекунды; пока на его месте тишина
-        let _ = (m.poll(), s.poll());
+        for (r, what) in [(m.poll(), "Микрофон"), (s.poll(), "Звук компьютера")] {
+            if let Err(e) = r && asked { inner.lock().unwrap().source_error = Some(format!("{what}: {e}")); }
+        }
         m.read(&mut qm);
         s.read(&mut qs);
         let mut i = inner.lock().unwrap();
-        // на паузе звук не копим: после «Продолжить» он не должен догонять
-        if i.clock.paused() { qm.clear(); qs.clear(); continue; }
-        let n = sync::frames_due(i.audio_sent, i.clock.active(i.now()), audio::RATE);
+        // на паузе и до первого кадра звук не копим: он не должен догонять
+        if i.clock.paused() || i.last.is_none() {
+            qm.clear();
+            qs.clear();
+            (i.mic_level, i.sys_level) = (0.0, 0.0);
+            continue;
+        }
+        // компьютер спал — часы ушли на часы вперёд: догоняем по секунде, а не одним куском на гигабайты
+        let n = sync::frames_due(i.audio_sent, i.clock.active(i.now()), audio::RATE).min(audio::RATE as usize);
         if n == 0 { continue; }
         let (a, b) = (mix::take(&mut qm, n), mix::take(&mut qs, n));
         (i.mic_level, i.sys_level) = (mix::level(&a), mix::level(&b));
@@ -305,6 +361,27 @@ fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_follow_grid_on_any_screen() {
+        let sec = 10_000_000i64;
+        // (частота экрана, к/с записи) → сколько кадров должно выйти за 10 секунд
+        for (hz, fps, want) in [(60, 60, 600), (85, 60, 600), (75, 60, 600), (144, 60, 600), (60, 30, 300), (50, 60, 500), (24, 30, 240)] {
+            let (mut due, mut got) = (0, Vec::new());
+            for i in 0..hz * 10 {
+                // экран дрожит на миллисекунду туда-сюда
+                let ts = i * sec / hz + if i % 2 == 0 { 10_000 } else { 0 };
+                got.extend(slot(&mut due, ts, sec / fps));
+            }
+            assert!((got.len() as i64 - want).abs() <= want / 50, "{hz} Гц → {fps}: {}", got.len());
+            assert!(got.windows(2).all(|w| w[1] > w[0]), "метки только растут");
+        }
+        // экран стоял пять секунд — следующий кадр сразу и со своим временем
+        let mut due = 0;
+        assert_eq!(slot(&mut due, 0, 100), Some(0));
+        assert_eq!(slot(&mut due, 5000, 100), Some(5000));
+        assert_eq!(slot(&mut due, 5050, 100), None);
+    }
 
     #[test]
     fn failed_finish_removes_file() {
@@ -347,5 +424,16 @@ mod tests {
         // файл не дописался или кадров нет — удалять
         assert!(outcome(Err("диск полон".into()), None, true).is_err());
         assert!(outcome(Ok(()), None, false).is_err());
+    }
+
+    #[test]
+    fn tiny_area_leaves_no_file() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings { mic: None, system_audio: None, camera: None, ..Settings::default() };
+        let mon = crate::capture::monitors().remove(0);
+        let p = d.path().join("v.mp4");
+        assert!(Recording::start(&mon, (0, 0, 30, 20), &s, p.clone()).is_err(), "кодировщик такой размер не берёт");
+        assert!(!p.exists(), "пустой файл убран");
+        assert!(!disk_full(&p));
     }
 }

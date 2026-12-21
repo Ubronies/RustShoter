@@ -55,8 +55,8 @@ pub fn foreground_is_fullscreen(m: &MonitorInfo) -> bool {
 
 /// Горячая клавиша (или пункт трея) сработала.
 pub fn on_action(a: Action) {
-    // повторный PrtScr, пока открыт оверлей, игнорируем
-    if overlay::is_open() { return; }
+    // повторный PrtScr, пока открыт оверлей или идёт прокрутка, игнорируем
+    if overlay::is_open() || crate::scroll_ui::is_busy() { return; }
     let mode = match a {
         Action::Region => overlay::Mode::Region,
         Action::Window => overlay::Mode::Window,
@@ -71,7 +71,8 @@ pub fn on_action(a: Action) {
     if s.silent || (s.silent_auto_fullscreen && foreground_is_fullscreen(&mon)) {
         // тихо: ни окон, ни уведомлений — игра не сворачивается
         let shot = if matches!(mode, overlay::Mode::Desktop) { capture::grab_all(s.show_cursor) } else { capture::grab_monitor(&mon, s.show_cursor) };
-        if let Ok(shot) = shot { let _ = output::deliver(&shot.image, &s, ""); crate::history_ui::remember(&shot.image); }
+        let r = shot.and_then(|shot| { crate::history_ui::remember(&shot.image); output::deliver(&shot.image, &s, "") });
+        if let Err(e) = r { rustshoter::log::line(&format!("тихий снимок: {e}")); }
         return;
     }
     let region = matches!(mode, overlay::Mode::Region);

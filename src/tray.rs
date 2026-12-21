@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -52,16 +52,24 @@ pub fn single() -> bool {
     // SAFETY: имя — строка с NUL, атрибуты по умолчанию
     unsafe {
         let m = CreateMutexW(null(), 0, name.as_ptr());
-        if m.is_null() { return true; }
-        if GetLastError() != ERROR_ALREADY_EXISTS { MUTEX.store(m, Ordering::Relaxed); return true; }
-        CloseHandle(m);
-        let class = wide(CLASS);
+        // «нет доступа» — мьютекс держит копия с правами выше наших
+        let busy = GetLastError() == if m.is_null() { ERROR_ACCESS_DENIED } else { ERROR_ALREADY_EXISTS };
+        if !busy { MUTEX.store(m, Ordering::Relaxed); return true; }
+        if !m.is_null() { CloseHandle(m); }
+    }
+    ask_to_show();
+    false
+}
+
+/// Попросить запущенную копию открыть настройки; false — её пока нет.
+pub fn ask_to_show() -> bool {
+    let class = wide(CLASS);
+    // SAFETY: имя класса — строка с NUL
+    unsafe {
         let h = FindWindowW(class.as_ptr(), null());
-        if !h.is_null() {
-            AllowSetForegroundWindow(ASFW_ANY);
-            PostMessageW(h, WM_SHOW, 0, 0);
-        }
-        false
+        if h.is_null() { return false; }
+        AllowSetForegroundWindow(ASFW_ANY);
+        PostMessageW(h, WM_SHOW, 0, 0) != 0
     }
 }
 
@@ -102,7 +110,7 @@ pub fn rows(full: bool) -> Vec<(usize, String, String, bool)> {
 /// Команда пункта меню.
 pub fn command(id: usize) -> Option<TrayCmd> { MENU.iter().find(|r| r.0 == id && id != 0).and_then(|r| r.2) }
 
-/// Попросить уже запущенную копию выйти и подождать до 3 с, пока её окно исчезнет.
+/// Попросить уже запущенную копию выйти и подождать до 10 с: она может дописывать видео.
 pub fn ask_running_to_quit() {
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     let class = wide(CLASS);
@@ -115,18 +123,22 @@ pub fn ask_running_to_quit() {
         GetWindowThreadProcessId(h, &mut pid);
         let p = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
         PostMessageW(h, WM_EXIT, 0, 0);
-        if p.is_null() { std::thread::sleep(Duration::from_secs(3)); return; }
-        // за 3 с не закрылась — значит, зависла (так бывало на Windows 10): завершаем сами
-        if WaitForSingleObject(p, 3000) != 0 { TerminateProcess(p, 0); WaitForSingleObject(p, 2000); }
+        if p.is_null() { return wait_gone(); }
+        // не закрылась — значит, зависла (так бывало на Windows 10): завершаем сами
+        if WaitForSingleObject(p, 10_000) != 0 { TerminateProcess(p, 0); WaitForSingleObject(p, 2000); }
         CloseHandle(p);
     }
 }
 
-/// Перед запуском новой версии: иначе она увидит занятый мьютекс и закроется.
-pub fn release() {
+/// Уступить место новой копии и выйти. Возврат — только если она не запустилась: текст ошибки, а мы работаем дальше.
+pub fn hand_over(start: impl FnOnce() -> Result<(), String>) -> String {
+    // мьютекс отпускаем заранее, иначе новая копия решит, что она вторая, и закроется
     let m = MUTEX.swap(null_mut(), Ordering::Relaxed);
     // SAFETY: хэндл наш, закрывается один раз (swap)
     if !m.is_null() { unsafe { CloseHandle(m); } }
+    let Err(e) = start() else { exit_now() };
+    single();
+    e
 }
 
 /// Окно-невидимка и значок; вызывать в потоке UI. Команды приходят в `on_cmd` после текущего сообщения.
@@ -143,7 +155,7 @@ pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
         let taskbar = RegisterWindowMessageW(tb.as_ptr());
         TASKBAR.with(|t| t.set(taskbar));
         // с правами администратора: иначе UIPI не пропустит команды от обычной копии и пересоздание значка
-        for m in [WM_SHOW, WM_EXIT, taskbar] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
+        for m in [WM_SHOW, WM_EXIT, taskbar, WM_SETTINGCHANGE] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
         set_icon(h, NIM_ADD);
     }
 }
@@ -177,7 +189,11 @@ unsafe fn set_icon(h: HWND, op: u32) {
     // SAFETY: иконки положены в ресурсы build.rs; размер — как у значков трея
     d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), id as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
     put(&mut d.szTip, "RustShoter");
-    unsafe { Shell_NotifyIconW(op, &d) };
+    unsafe {
+        // при входе в Windows панель задач бывает ещё занята — значок добавим чуть позже
+        if Shell_NotifyIconW(op, &d) == 0 && op == NIM_ADD { SetTimer(h, 1, 2000, None); }
+        DestroyIcon(d.hIcon);
+    }
 }
 
 thread_local! {
@@ -205,19 +221,18 @@ pub fn toast(title: &str, text: &str) {
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
 }
 
-/// Убрать значок при выходе: иначе он висит в трее до наведения мыши.
-/// Новая копия уже запущена — эта уходит сразу: значок из трея и конец процесса,
-/// без разбора окон и видеокарты (на нём старая версия, бывало, подвисала).
-/// Убрать значок и завершиться сразу. Не через обычный выход: на Windows 10 он зависал при выгрузке
+/// Дописать видео, убрать значок и завершиться сразу. Не через обычный выход: на Windows 10 он зависал при выгрузке
 /// библиотек (видеодрайвер), и окно оставалось «Не отвечает». Настройки уже на диске — пишутся при каждом изменении.
 pub fn exit_now() -> ! {
+    crate::record_ui::finish_now();
     remove();
     // SAFETY: завершаем свой же процесс
     unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), 0) };
     std::process::exit(0)
 }
 
-pub fn remove() {
+/// Убрать значок: иначе он висит в трее до наведения мыши.
+fn remove() {
     let h = WND.with(Cell::get);
     // SAFETY: тот же значок, что добавлен в install
     if !h.is_null() { unsafe { Shell_NotifyIconW(NIM_DELETE, &data(h)) }; }
@@ -270,6 +285,14 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
             _ => {}
         },
         WM_SETTINGCHANGE => unsafe { set_icon(h, NIM_MODIFY) }, // могла смениться тема панели задач
+        WM_TIMER => unsafe { KillTimer(h, w); set_icon(h, NIM_ADD) },
+        // Windows выключается: на видео есть несколько секунд, потом процесс убьют
+        WM_ENDSESSION => if w != 0 { crate::record_ui::finish_now(); },
+        // сон (PBT_APMSUSPEND): без паузы в видео попали бы все часы простоя
+        WM_POWERBROADCAST => {
+            if w == 4 { crate::record_ui::pause_for_sleep(); }
+            return 1;
+        }
         m if m != 0 && m == TASKBAR.with(Cell::get) => unsafe { set_icon(h, NIM_ADD) },
         _ => return unsafe { DefWindowProcW(h, msg, w, l) },
     }

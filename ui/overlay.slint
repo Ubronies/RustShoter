@@ -232,6 +232,14 @@ export component Overlay inherits Window {
         if root.editing { root.sel-changed(root.sel); }
     }
 
+    // окно одно на все снимки: брошенные посреди дела пипетка, меню и рамка не должны достаться следующему
+    public function reset() {
+        dragging = false; drawing = false; moving = false; texting = false;
+        picking = false; colors-open = false; menu-open = false;
+        ti.text = "";
+        keys.focus();
+    }
+
     public function escape() {
         if texting { texting = false; ti.text = ""; keys.focus(); return; }
         if picking || colors-open || menu-open { picking = false; colors-open = false; menu-open = false; return; }

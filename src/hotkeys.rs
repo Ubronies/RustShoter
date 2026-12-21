@@ -56,9 +56,11 @@ pub fn format(c: &Combo) -> String {
     parts.join("+")
 }
 
-/// Для поля записи сочетания: одиночный модификатор или клавиша без имени — ещё не сочетание.
+/// Для поля записи сочетания: одиночный модификатор или клавиша без имени — ещё не сочетание. Буквы, цифры
+/// и пробел — только с Ctrl, Alt или Win: сочетание забирает клавишу у всех программ, и ею нельзя было бы печатать.
 pub fn from_key_event(mods: u32, vk: u32) -> Option<Combo> {
     key_name(vk)?;
+    if matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5A) && mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 { return None; }
     Some(Combo { mods: mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN), vk })
 }
 
@@ -113,6 +115,7 @@ pub fn start(on_action: impl Fn(Action) + Send + Sync + 'static) {
                             REHOOK_TIMER.with(|t| t.set(0));
                         }
                         rehook_keyboard();
+                        rehook_mouse();
                     }
                     WM_JOB => {
                         let jobs = std::mem::take(&mut *WORKER.get().unwrap().jobs.lock().unwrap());
@@ -136,15 +139,14 @@ fn fire(a: Action) {
 /// Поставить клавиатурный хук заново, чтобы он стал первым в цепочке. Хуки зовутся от последнего
 /// поставленного к первому, а RDP, Parsec и игры ставят свой, когда получают фокус, и съедают PrtScr
 /// раньше RegisterHotKey. Новый ставим до снятия старого — без окна, где клавиша проскочит мимо.
-fn rehook_keyboard() {
-    let old = KB_HOOK.with(Cell::get);
-    let new = if COMBOS.with(|c| c.borrow().is_empty()) { std::ptr::null_mut() } else {
-        // SAFETY: низкоуровневый хук на потоке с циклом сообщений (этот)
-        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), std::ptr::null_mut(), 0) }
-    };
-    // не поставился — держим старый
-    if new.is_null() && !COMBOS.with(|c| c.borrow().is_empty()) { return; }
-    KB_HOOK.with(|h| h.set(new));
+fn rehook_keyboard() { rehook(&KB_HOOK, WH_KEYBOARD_LL, key_proc, !COMBOS.with(|c| c.borrow().is_empty())); }
+fn rehook_mouse() { rehook(&HOOK, WH_MOUSE_LL, mouse_proc, MOUSE.with(Cell::get) != (false, false)); }
+
+fn rehook(slot: &'static std::thread::LocalKey<Cell<HHOOK>>, kind: i32, f: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT, want: bool) {
+    // SAFETY: низкоуровневый хук на потоке с циклом сообщений (этот)
+    let new = if want { unsafe { SetWindowsHookExW(kind, Some(f), std::ptr::null_mut(), 0) } } else { std::ptr::null_mut() };
+    if want && new.is_null() { return; } // не поставился — держим старый
+    let old = slot.replace(new);
     // SAFETY: хук наш
     if !old.is_null() { unsafe { UnhookWindowsHookEx(old) }; }
 }
@@ -182,8 +184,10 @@ fn key_step(combos: &[(Combo, Action)], pressed: &mut Vec<(u32, bool)>, vk: u32,
             (hit.is_some(), hit)
         }
         (false, Some(i)) => (pressed.remove(i).1, None),
-        // отпускание без нажатия: часть клавиатур шлёт PrtScr только так
-        (false, None) => (hit.is_some(), hit),
+        // отпускание без нажатия: часть клавиатур шлёт PrtScr только так. Остальные клавиши так срабатывать не должны:
+        // нажали, чтобы назначить сочетание, — и отпускание сразу его запускало
+        (false, None) if vk == VK_SNAPSHOT as u32 => (hit.is_some(), hit),
+        (false, None) => (false, None),
     }
 }
 
@@ -239,6 +243,7 @@ pub fn register_all(h: &Hotkeys) -> Vec<(Action, Result<(), String>)> {
         unregister_here();
         let r = list.into_iter().enumerate().map(|(i, (a, s))| {
             let Some(c) = parse(&s) else { return (a, Err(format!("Не понимаю сочетание «{s}»"))) };
+            if COMBOS.with(|cs| cs.borrow().iter().any(|(x, _)| *x == c)) { return (a, Err("Уже занято другим действием RustShoter".into())); }
             let id = i as i32 + 1;
             COMBOS.with(|cs| cs.borrow_mut().push((c, a)));
             // запасной путь, когда хук не видит клавиш (окно с правами выше наших). Не дали — сочетание
@@ -270,15 +275,7 @@ pub fn unregister_all() { on_worker(unregister_here); }
 pub fn set_mouse_both(screenshot: bool, video: bool) {
     on_worker(move || {
         MOUSE.with(|m| m.set((screenshot, video)));
-        let hook = HOOK.with(Cell::get);
-        if (screenshot || video) && hook.is_null() {
-            // SAFETY: низкоуровневый хук ставится на поток с циклом сообщений (этот)
-            HOOK.with(|h| h.set(unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), std::ptr::null_mut(), 0) }));
-        } else if !(screenshot || video) && !hook.is_null() {
-            // SAFETY: хук наш
-            unsafe { UnhookWindowsHookEx(hook) };
-            HOOK.with(|h| h.set(std::ptr::null_mut()));
-        }
+        rehook_mouse();
     });
 }
 
@@ -376,6 +373,15 @@ mod tests {
         assert_eq!(format(&from_key_event(MOD_CONTROL, VK_SNAPSHOT as u32).unwrap()), "Ctrl+PrtScr");
     }
 
+    #[test]
+    fn typing_keys_need_a_modifier() {
+        for vk in [0x20, 0x31, 0x51] {
+            assert!(from_key_event(0, vk).is_none() && from_key_event(MOD_SHIFT, vk).is_none(), "{vk:#x} нужна для набора текста");
+            assert!(from_key_event(MOD_CONTROL | MOD_SHIFT, vk).is_some());
+        }
+        assert!(from_key_event(0, VK_F9 as u32).is_some() && from_key_event(0, VK_PAUSE as u32).is_some());
+    }
+
     // Регистрации глобальны для процесса: тесты с ними не должны идти параллельно.
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -392,6 +398,10 @@ mod tests {
         unregister_all();
         // занято чужой регистрацией — не ошибка: сочетание всё равно ловит клавиатурный хук
         assert!(r.iter().all(|(_, e)| e.is_ok()));
+        // одно сочетание на два действия сработало бы только у первого
+        let r = register_all(&Hotkeys { region: "Ctrl+Alt+F23".into(), window: "Ctrl+Alt+F23".into(), ..Hotkeys::default() });
+        unregister_all();
+        assert_eq!(r.iter().filter(|(_, e)| e.is_err()).map(|(a, _)| *a).collect::<Vec<_>>(), [Action::Window]);
     }
 
     #[test]
@@ -458,6 +468,10 @@ mod tests {
         assert_eq!(key_step(&combos, &mut p, prt, false, 0), (false, None));
         assert_eq!(key_step(&combos, &mut p, 0x41, true, 0), (false, None));
         assert!(p.is_empty());
+        // F9 только что назначили в настройках: её отпускание — ещё не команда
+        let f9 = [(parse("F9").unwrap(), Action::Record)];
+        assert_eq!(key_step(&f9, &mut p, VK_F9 as u32, false, 0), (false, None));
+        assert_eq!(key_step(&f9, &mut p, VK_F9 as u32, true, 0), (true, Some(Action::Record)));
     }
 
     #[test]

@@ -7,6 +7,8 @@ use std::time::Duration;
 
 thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// ответа ждёт человек: нажал «Проверить обновления», хотя бы и посреди тихой проверки
+    static ASKED: Cell<bool> = const { Cell::new(false) };
     // найденное обновление ждёт «Обновить»: откуда качать и какой exe подменить
     static PENDING: RefCell<Option<(String, std::path::PathBuf)>> = const { RefCell::new(None) };
     static TIMER: slint::Timer = slint::Timer::default();
@@ -18,7 +20,8 @@ const EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// Проверить сейчас и дальше каждые шесть часов, пока это включено в настройках.
 pub fn start() {
-    let auto = || if crate::flow::settings().check_updates { check(false) };
+    // найденное ещё не поставили — новая проверка сбросила бы скачивание
+    let auto = || if crate::flow::settings().check_updates && PENDING.with(|p| p.borrow().is_none()) { check(false) };
     auto();
     TIMER.with(|t| t.start(slint::TimerMode::Repeated, EVERY, auto));
 }
@@ -27,11 +30,11 @@ fn mb(b: u64) -> f64 { b as f64 / (1024.0 * 1024.0) }
 
 /// `manual` — нажали кнопку: отвечаем и «новее нет», и ошибкой сети. Сама программа молчит обо всём, кроме новой версии.
 pub fn check(manual: bool) {
+    if manual { ASKED.with(|a| a.set(true)); set_update(Update::Checking, "", 0.0); }
     if BUSY.with(|b| b.replace(true)) { return; }
-    if manual { set_update(Update::Checking, "", 0.0); }
     std::thread::spawn(move || {
         let r = update::latest();
-        let _ = slint::invoke_from_event_loop(move || done(r, manual));
+        let _ = slint::invoke_from_event_loop(move || done(r, ASKED.with(Cell::take)));
     });
 }
 
@@ -70,11 +73,10 @@ pub fn install_pending() {
             BUSY.with(|b| b.set(false));
             let e = match r {
                 Ok(exe) => {
-                    // новая копия стартует, эта уходит целиком; мьютекс отпускаем заранее, иначе новая решит, что она вторая
-                    crate::tray::release();
-                    match crate::install::launch(&exe, crate::install::ABOUT_ARG) {
-                        Ok(()) => crate::tray::exit_now(),
-                        Err(e) => format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново"),
+                    let e = crate::tray::hand_over(|| crate::install::launch(&exe, crate::install::ABOUT_ARG));
+                    match update::roll_back(&exe) {
+                        Ok(()) => format!("Новая версия не запустилась: {e}. Осталась прежняя"),
+                        Err(_) => format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново"),
                     }
                 }
                 Err(e) => format!("Не обновилось: {e}"),

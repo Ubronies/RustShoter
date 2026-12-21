@@ -84,9 +84,12 @@ fn vk_of(text: &str) -> Option<u32> {
     })
 }
 
-fn preview(template: &str) -> String {
+/// Форматы файла в порядке списка окна.
+const FORMAT: [ImageFormat; 3] = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp];
+
+fn preview(template: &str, format: i32) -> String {
     let ctx = NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: "Блокнот" };
-    format!("{}.{}", filename::render(template, &ctx), rustshoter::output::ext(flow::settings().format))
+    format!("{}.{}", filename::render(template, &ctx), rustshoter::output::ext(FORMAT[format.clamp(0, 2) as usize]))
 }
 
 /// Строка списка устройства: 0 «Выключено», 1 «По умолчанию», дальше устройства.
@@ -100,6 +103,19 @@ fn device_index(choice: &Option<String>, ids: &[String]) -> i32 {
 fn device_choice(i: i32, ids: &[String]) -> Option<String> {
     if i <= 0 { return None; }
     Some((i as usize).checked_sub(2).and_then(|k| ids.get(k)).cloned().unwrap_or_default())
+}
+
+/// Камера в списке: 0 — не подключена, дальше найденные; «По умолчанию» у камер нет.
+fn cam_index(choice: &Option<String>, ids: &[String]) -> i32 {
+    choice.as_ref().and_then(|c| ids.iter().position(|x| x == c)).map_or(0, |i| i as i32 + 1)
+}
+
+/// Выбор устройств из списков окна. Меняется только то, что в списке действительно переключили: у отключённого
+/// на время устройства там стоит замена, и любая другая галочка затирала бы ею настоящий выбор.
+fn pick_devices(s: &mut Settings, (mic, sys, cam): (i32, i32, i32), ids: &[Vec<String>; 3]) {
+    if mic != device_index(&s.mic, &ids[0]) { s.mic = device_choice(mic, &ids[0]); }
+    if sys != device_index(&s.system_audio, &ids[1]) { s.system_audio = device_choice(sys, &ids[1]); }
+    if cam != cam_index(&s.camera, &ids[2]) { s.camera = (cam as usize).checked_sub(1).and_then(|i| ids[2].get(i)).cloned(); }
 }
 
 const QUALITY: [VideoQuality; 5] = [VideoQuality::Hd720, VideoQuality::FullHd30, VideoQuality::FullHd60, VideoQuality::Qhd60, VideoQuality::Uhd60];
@@ -128,8 +144,7 @@ fn refresh_devices(cfg: &Cfg, s: &Settings) {
     let ids = [ids(&mics), ids(&outs), ids(&cams)];
     cfg.set_mic(device_index(&s.mic, &ids[0]));
     cfg.set_sys(device_index(&s.system_audio, &ids[1]));
-    // у камеры нет «По умолчанию»: 0 — не подключена; пропавшая камера — тоже 0
-    cfg.set_cam(s.camera.as_ref().and_then(|c| ids[2].iter().position(|x| x == c)).map_or(0, |i| i as i32 + 1));
+    cfg.set_cam(cam_index(&s.camera, &ids[2]));
     DEVS.with(|d| *d.borrow_mut() = Some(ids));
 }
 
@@ -154,7 +169,7 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_also_save(s.also_save_file);
     cfg.set_shots_dir(s.shots_dir.to_string_lossy().as_ref().into());
     cfg.set_shot_name(s.shot_name.as_str().into());
-    cfg.set_format(match s.format { ImageFormat::Png => 0, ImageFormat::Jpeg => 1, ImageFormat::Webp => 2 });
+    cfg.set_format(FORMAT.iter().position(|f| *f == s.format).unwrap_or(0) as i32);
     cfg.set_jpeg_quality(s.jpeg_quality as i32);
     cfg.set_always_editor(s.always_editor);
     cfg.set_remember_area(s.remember_area);
@@ -181,7 +196,7 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.mouse_both_screenshot = cfg.get_mouse_shot();
     s.mouse_both_video = cfg.get_mouse_video();
     s.also_save_file = cfg.get_also_save();
-    s.format = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp][cfg.get_format().clamp(0, 2) as usize];
+    s.format = FORMAT[cfg.get_format().clamp(0, 2) as usize];
     s.jpeg_quality = cfg.get_jpeg_quality().clamp(50, 100) as u8;
     s.always_editor = cfg.get_always_editor();
     s.remember_area = cfg.get_remember_area();
@@ -193,12 +208,7 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     if let Some(c) = CAM_SIZE.get(cfg.get_cam_size() as usize) { (s.cam_size, s.cam_px) = (*c, 0); }
     s.highlight_cursor = cfg.get_hl_cursor();
     s.highlight_clicks = cfg.get_hl_clicks();
-    DEVS.with(|d| {
-        let Some(d) = d.borrow().clone() else { return };
-        s.mic = device_choice(cfg.get_mic(), &d[0]);
-        s.system_audio = device_choice(cfg.get_sys(), &d[1]);
-        s.camera = (cfg.get_cam() as usize).checked_sub(1).and_then(|i| d[2].get(i)).cloned();
-    });
+    DEVS.with(|d| if let Some(d) = d.borrow().as_ref() { pick_devices(s, (cfg.get_mic(), cfg.get_sys(), cfg.get_cam()), d); });
 }
 
 /// Действия в порядке полей окна (и `hotkey_list`).
@@ -246,7 +256,7 @@ fn pick_folder(owner: isize, start: &std::path::Path) -> Option<PathBuf> {
 pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let cfg = w.global::<Cfg>();
     cfg.set_version(env!("CARGO_PKG_VERSION").into());
-    cfg.set_preset_names(strings(PRESETS.iter().map(|(n, t)| format!("{n} — {}", preview(t)))));
+    cfg.set_preset_names(strings(PRESETS.iter().map(|(n, t)| format!("{n} — {}", preview(t, 0)))));
     cfg.set_preset_templates(strings(PRESETS.iter().map(|(_, t)| t.to_string())));
     fill(&cfg, &flow::settings());
     apply_hotkeys(&cfg);
@@ -274,8 +284,12 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         let Some(w) = ww.upgrade() else { return };
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
         let mods = if ctrl { MOD_CONTROL } else { 0 } | if alt { MOD_ALT } else { 0 } | if shift { MOD_SHIFT } else { 0 } | if win { MOD_WIN } else { 0 };
+        // цифру узнаём по самой клавише: с Shift вместо «1» приходит «!», а цифровой блок шлёт ту же «1»
+        // SAFETY: чтение состояния клавиш этого потока
+        let digit = (0x30..=0x39).find(|&vk| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(vk as i32) } < 0);
+        let vk = vk_of(&text).filter(|vk| !(0x30..=0x39).contains(vk)).or(digit);
         // одиночный модификатор — ждём настоящую клавишу
-        let Some(c) = vk_of(&text).and_then(|vk| hotkeys::from_key_event(mods, vk)) else { return };
+        let Some(c) = vk.and_then(|vk| hotkeys::from_key_event(mods, vk)) else { return };
         flow::update(|s| *hotkey_slot(&mut s.hotkeys, i as usize) = hotkeys::format(&c));
         let cfg = w.global::<Cfg>();
         cfg.set_recording(-1);
@@ -322,8 +336,9 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
                 if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_admin_start(on); }
                 // включили без прав — сразу перезапуститься с ними
                 if on && !elevated && crate::install::is_installed() {
-                    tray::release();
-                    if rustshoter::admintask::run() { tray::exit_now(); }
+                    let run = || if rustshoter::admintask::run() { Ok(()) } else { Err("задача не запустилась".into()) };
+                    let e = tray::hand_over(run);
+                    tray::toast("RustShoter", &format!("Права администратора включатся со следующего запуска: {e}"));
                 }
             });
         });
@@ -341,7 +356,7 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         flow::update(|s| s.shot_name = t.to_string());
         if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_shot_name(t); }
     });
-    cfg.on_preview_name(|t| preview(&t).into());
+    cfg.on_preview_name(|t, format| preview(&t, format).into());
     cfg.on_preview_video(|t| preview_video(&t).into());
     let ww = w.as_weak();
     cfg.on_set_video_name(move |t| {
@@ -394,6 +409,11 @@ thread_local! {
     static SHOW: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Настройку поменяли не в окне («Тихий режим» в трее) — открытое окно показывает новое, а не затирает его старым.
+pub fn refresh() {
+    if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { fill(&w.global::<Cfg>(), &flow::settings()); }
+}
+
 /// Открыть настройки на «Программе».
 pub fn show_about() {
     if let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) { w.set_page(PROGRAM_PAGE); }
@@ -440,12 +460,27 @@ pub mod tests {
         cfg.set_also_save(true);
         cfg.set_check_updates(true);
         cfg.set_video_quality(2);
-        cfg.on_preview_name(|_| "2026-12-21 10-42-05.png".into());
+        cfg.on_preview_name(|_, _| "2026-12-21 10-42-05.png".into());
         cfg.on_preview_video(|_| "2026-12-21 10-42-05.mp4".into());
         cfg.set_shots_dir(r"C:\Users\User\Pictures\RustShoter".into());
         cfg.set_video_dir(r"C:\Users\User\Videos\RustShoter".into());
         w.show().unwrap();
         w
+    }
+
+    #[test]
+    fn unplugged_device_stays_chosen() {
+        let ids = [vec!["m1".to_string()], vec![], vec!["c1".to_string()]];
+        let mut s = Settings { mic: Some("m-usb".into()), system_audio: None, camera: Some("c-usb".into()), ..Settings::default() };
+        let shown = |s: &Settings| (device_index(&s.mic, &ids[0]), device_index(&s.system_audio, &ids[1]), cam_index(&s.camera, &ids[2]));
+        assert_eq!(shown(&s), (1, 0, 0), "вместо отключённых видна замена");
+        let v = shown(&s);
+        pick_devices(&mut s, v, &ids);
+        assert_eq!((s.mic.as_deref(), s.camera.as_deref()), (Some("m-usb"), Some("c-usb")), "в списках ничего не меняли");
+        pick_devices(&mut s, (2, 1, 1), &ids);
+        assert_eq!((s.mic.as_deref(), s.system_audio.as_deref(), s.camera.as_deref()), (Some("m1"), Some(""), Some("c1")));
+        pick_devices(&mut s, (0, 0, 0), &ids);
+        assert_eq!((s.mic, s.system_audio, s.camera), (None, None, None));
     }
 
     #[test]
@@ -488,6 +523,42 @@ pub mod tests {
         // по кнопке отвечаем всегда
         crate::update_ui::done(Ok(None), true);
         assert_eq!(state(), (0, "Новее версии нет".into()));
+    }
+
+    #[test]
+    fn leaving_page_returns_hotkeys() {
+        let w = full_window();
+        let cfg = w.global::<Cfg>();
+        let stops = std::rc::Rc::new(std::cell::Cell::new(0));
+        let n = stops.clone();
+        cfg.on_record_stop(move || n.set(n.get() + 1));
+        let turn = |page| { w.set_page(page); crate::test_ui::render(940, 620); slint::platform::update_timers_and_animations(); };
+        turn(0);
+        cfg.set_recording(0);
+        turn(1);
+        assert_eq!((stops.get(), cfg.get_recording()), (1, -1), "иначе PrtScr и остальные клавиши молчали бы до перезапуска");
+        turn(2);
+        assert_eq!(stops.get(), 1);
+    }
+
+    #[test]
+    fn toggle_follows_settings_after_click() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let w = full_window();
+        let cfg = w.global::<Cfg>();
+        w.set_page(0);
+        let shot = |on: bool| { cfg.set_show_cursor(on); crate::test_ui::render(940, 620) };
+        let (off, on) = (shot(false), shot(true));
+        assert!(off != on);
+        // последняя строка раздела — «Показывать курсор на снимке»: ищем переключатель по отличию картинок
+        let i = (0..off.len()).find(|&i| off[i] != on[i]).unwrap();
+        let position = slint::LogicalPosition::new((i % 940) as f32 + 4.0, (i / 940) as f32 + 8.0);
+        shot(false);
+        w.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        assert!(cfg.get_show_cursor(), "щелчок включил");
+        w.window().dispatch_event(WindowEvent::PointerExited);
+        assert!(shot(false) == off, "настройку выключили не здесь — переключатель это показал");
     }
 
     #[test]

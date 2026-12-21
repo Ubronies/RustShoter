@@ -46,6 +46,8 @@ thread_local! {
     /// панель рисования на экране без записи
     static SCREEN: RefCell<Option<RecordPanel>> = const { RefCell::new(None) };
     static SELECTING: Cell<bool> = const { Cell::new(false) };
+    /// остановленные записи, которые ещё дописываются на диск
+    static SAVING: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn add_note(ses: &mut Session, text: &str) {
@@ -145,9 +147,9 @@ fn show_levels() {
     });
 }
 
-/// Камера не открылась уже после старта записи (она открывается в фоне).
+/// Камера не открылась (это бывает уже после старта записи) или её отключили.
 fn camera_failed(e: String) {
-    S.with(|s| if let Some(ses) = s.borrow_mut().as_mut() { ses._camera = None; add_note(ses, &format!("Камера не подключилась: {e}")); });
+    S.with(|s| if let Some(ses) = s.borrow_mut().as_mut() { ses._camera = None; add_note(ses, &format!("Камера не работает: {e}")); });
 }
 
 fn state() -> RecState {
@@ -267,6 +269,12 @@ fn screen_draw_off() -> bool {
     true
 }
 
+/// Слой рисования вышел вперёд (в нём печатают) — панель снова поверх него.
+pub fn raise_panel() {
+    S.with(|c| if let Some(s) = c.borrow().as_ref() { raise(&s.panel); });
+    SCREEN.with(|c| if let Some(p) = c.borrow().as_ref() { raise(p); });
+}
+
 /// Слой рисования появляется выше панели и закрыл бы её от мыши.
 fn raise(p: &RecordPanel) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
@@ -350,11 +358,12 @@ fn start_recording() {
                 let at = (ses.mon.rect.left + ses.area.0 as i32, ses.mon.rect.top + (ses.area.1 + ses.area.3) as i32);
                 match crate::camera_ui::start(id, &s, ses.mon.scale, at, camera_failed) {
                     Ok(b) => ses._camera = Some(b),
-                    Err(e) => add_note(ses, &format!("Камера не подключилась: {e}")),
+                    Err(e) => add_note(ses, &format!("Камера не работает: {e}")),
                 }
             }
             change(ses, |p| p.set_started(true));
             tray::set_recording(true);
+            stay_awake(true);
             ses.timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), tick);
         }))
     });
@@ -373,8 +382,10 @@ fn tick() {
         let s = c.as_mut()?;
         let r = s.rec.as_ref()?;
         if r.error().is_some() { return Some(()); }
+        let silent = r.source_error();
         let (time, talking) = (fmt_time(r.elapsed()), !r.paused() && r.mic_level() > 0.1);
         change(s, |p| p.set_time(time.into()));
+        if let Some(e) = silent { add_note(s, &e); }
         let loud = warn && s.panel.get_muted() && talking;
         s.loud = if loud { s.loud + 1 } else { 0 };
         let msg = if s.loud >= LOUD_TICKS { "Вы говорите, а микрофон выключен".to_string() } else { s.note.clone() };
@@ -384,10 +395,36 @@ fn tick() {
     if failed.is_some() { stop(); }
 }
 
+/// Пока идёт запись, компьютер сам не засыпает и экран не гаснет.
+fn stay_awake(on: bool) {
+    use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+    // SAFETY: только флаги; действуют, пока жив этот поток (поток интерфейса)
+    unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS }) };
+}
+
+/// Компьютер усыпляют посреди записи — ставим паузу; продолжат сами, когда вернутся.
+pub fn pause_for_sleep() { if state() == RecState::Recording { set_paused(true); } }
+
+/// Программа закрывается: дописать видео здесь же, а не в фоне — иначе процесс исчезнет раньше, чем файл готов.
+pub fn finish_now() {
+    if let Some(r) = end_session() { let _ = r.stop(); }
+    for t in SAVING.with(|v| std::mem::take(&mut *v.borrow_mut())) { let _ = t.join(); }
+}
+
+/// Дописать или выбросить файл в фоне; `finish_now` дождётся.
+fn in_background(f: impl FnOnce() + Send + 'static) {
+    SAVING.with(|v| {
+        let mut v = v.borrow_mut();
+        v.retain(|t| !t.is_finished());
+        v.push(std::thread::spawn(f));
+    });
+}
+
 /// Закрыть сессию и отдать запись (если шла).
 fn end_session() -> Option<Recording> {
     crate::draw_layer::hide();
     tray::set_recording(false);
+    stay_awake(false);
     let mut s = S.with(|c| c.borrow_mut().take())?;
     s.timer.stop();
     s.levels.stop();
@@ -398,7 +435,7 @@ fn end_session() -> Option<Recording> {
 fn stop() {
     let Some(rec) = end_session() else { return };
     // дописывание файла занимает время — не в потоке интерфейса
-    std::thread::spawn(move || {
+    in_background(move || {
         let r = rec.stop();
         let _ = slint::invoke_from_event_loop(move || match r {
             Ok((p, warn)) => {
@@ -422,7 +459,7 @@ fn stop() {
 
 /// Крестик: запись выбросить, файла не будет.
 fn cancel() {
-    if let Some(rec) = end_session() { std::thread::spawn(move || rec.cancel()); }
+    if let Some(rec) = end_session() { in_background(move || rec.cancel()); }
 }
 
 fn set_paused(on: bool) {

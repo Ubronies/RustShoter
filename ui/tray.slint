@@ -37,7 +37,7 @@ component Item inherits Rectangle {
             font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 1;
         }
         Keycaps { keys: root.item.keys; }
-        if root.item.id == 4: VerticalLayout { alignment: center; Toggle { on: root.item.on; controlled: true; toggled => { root.picked(); } } }
+        if root.item.id == 4: VerticalLayout { alignment: center; Toggle { on: root.item.on; toggled => { root.picked(); } } }
     }
     ta := TouchArea { clicked => { root.picked(); } changed has-hover => { root.hovered(self.has-hover); } }
     fs := FocusScope { focus-on-click: false; key-pressed(ev) => { root.key(ev) } }
@@ -71,6 +71,7 @@ export component TrayPanel inherits Window {
         if (ev.text == Key.Return || ev.text == Key.Space) && root.current >= 0 { root.pick(root.rows[root.current].id); return accept; }
         return reject;
     }
+    public function grab() { start.focus(); }
     start := FocusScope { key-pressed(ev) => { root.press(ev) } }
     Rectangle {
         background: Theme.card;

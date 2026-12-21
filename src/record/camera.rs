@@ -129,31 +129,37 @@ fn read(o: &Opened) -> windows::core::Result<Option<RgbaImage>> {
     }
 }
 
+/// Поток прошлой записи: пока он не закончил, камера занята нами же.
+static LAST: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
 impl Camera {
-    /// Не ждёт камеру: открытие идёт в своём потоке (до секунды). Камера не найдена или занята
-    /// другой программой (проверяется первым кадром) — `on_error`.
+    /// Не ждёт камеру: открытие идёт в своём потоке (до секунды). Камера не найдена, занята
+    /// другой программой или отключилась посреди записи — `on_error`.
     pub fn start(id: &str, on_frame: impl Fn(RgbaImage) + Send + 'static, on_error: impl FnOnce(String) + Send + 'static) -> Camera {
         let (id, stop) = (id.to_owned(), Arc::new(AtomicBool::new(false)));
         let flag = stop.clone();
         let thread = std::thread::spawn(move || {
-            // первый настоящий кадр — доказательство, что камера не занята
-            let opened = open(&id).and_then(|o| loop {
-                if let Some(f) = read(&o)? { break Ok((o, f)); }
+            // прошлая запись могла ещё не отпустить камеру
+            let before = LAST.lock().unwrap().take();
+            if let Some(t) = before { let _ = t.join(); }
+            // камера занята — об этом скажет первое же чтение; выдернули посреди записи — следующее
+            let r = open(&id).and_then(|o| {
+                let r = loop {
+                    if flag.load(Ordering::Relaxed) { break Ok(()); }
+                    match read(&o) {
+                        Ok(Some(f)) => on_frame(f),
+                        Ok(None) => {}
+                        Err(e) => break Err(e),
+                    }
+                };
+                // SAFETY: источник наш, чтение уже остановлено
+                unsafe { let _ = o.src.Shutdown(); }
+                r
             });
-            let (o, first) = match opened {
-                Ok(v) => v,
-                Err(e) => { let e = e.message(); return on_error(if e.is_empty() { "камера недоступна".into() } else { e }); }
-            };
-            on_frame(first);
-            while !flag.load(Ordering::Relaxed) {
-                match read(&o) {
-                    Ok(Some(f)) => on_frame(f),
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
+            if let Err(e) = r && !flag.load(Ordering::Relaxed) {
+                let e = e.message();
+                on_error(if e.is_empty() { "камера недоступна".into() } else { e });
             }
-            // SAFETY: источник наш, чтение уже остановлено
-            unsafe { let _ = o.src.Shutdown(); }
         });
         Camera { stop, thread: Some(thread) }
     }
@@ -162,8 +168,8 @@ impl Camera {
 impl Drop for Camera {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // поток выйдет после текущего кадра (не дольше одного кадрового интервала)
-        if let Some(t) = self.thread.take() { let _ = t.join(); }
+        // не ждём: камера открывается до секунды, и всё это время окна стояли бы. Дождётся следующий запуск
+        *LAST.lock().unwrap() = self.thread.take();
     }
 }
 

@@ -140,6 +140,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                 if ly.tool == Tool::Text {
                     // SAFETY: своё окно; ввод вернём прежнему окну в done()
                     unsafe { ly.typing = Some(GetForegroundWindow()); SetForegroundWindow(h); SetFocus(h); }
+                    crate::record_ui::raise_panel();
                 } else {
                     // SAFETY: своё окно
                     unsafe { SetCapture(h) };

@@ -3,6 +3,7 @@
 use crate::overlay::hwnd_of;
 use rustshoter::capture::{monitor_of, monitor_under_cursor, MonitorInfo};
 use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, Weak};
+use std::cell::Cell;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass};
@@ -24,9 +25,11 @@ pub fn fit_scale(dpi: f32, work: (i32, i32), size: (f32, f32)) -> f32 {
 
 /// Привести масштаб и размер окна к монитору.
 pub fn rescale(w: &slint::Window, size: (f32, f32), k: f32) {
-    if (w.scale_factor() - k).abs() < 0.001 { return; }
+    let px = PhysicalSize::new((size.0 * k).round() as u32, (size.1 * k).round() as u32);
+    // масштаб тот же, а размер мог остаться от другого монитора
+    if (w.scale_factor() - k).abs() < 0.001 && w.size() == px { return; }
     w.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: k });
-    w.set_size(PhysicalSize::new((size.0 * k).round() as u32, (size.1 * k).round() as u32));
+    w.set_size(px);
 }
 
 fn scale_on(m: &MonitorInfo, size: (f32, f32)) -> f32 { fit_scale(m.scale, (m.work.width(), m.work.height()), size) }
@@ -54,24 +57,25 @@ fn settle<T: ComponentHandle + 'static>(weak: Weak<T>, size: (f32, f32), tries: 
         if tries > 0 { Timer::single_shot(Duration::from_millis(25), move || settle(weak, size, tries - 1)); }
         return;
     }
-    let pos = w.position();
-    let m = if pos.x <= -30000 { monitor_under_cursor() } else { monitor_of(h) };
-    let k = scale_on(&m, size);
-    let (pw, ph) = ((size.0 * k).round() as i32, (size.1 * k).round() as i32);
-    let (x, y) = place((pos.x, pos.y), (pw, ph), m.work);
-    if (x, y) != (pos.x, pos.y) { w.set_position(PhysicalPosition::new(x, y)); }
-    rescale(w, size, k);
-    round(w);
     let weak2 = weak.clone();
-    subclass(h, size, move || {
+    subclass(h, size, move |back| {
         let weak = weak2.clone();
-        Timer::single_shot(Duration::ZERO, move || {
-            let Some(c) = weak.upgrade() else { return };
-            rescale(c.window(), size, scale_on(&monitor_of(hwnd_of(c.window())), size));
-        });
+        Timer::single_shot(Duration::ZERO, move || if let Some(c) = weak.upgrade() { fit(c.window(), size, back); });
     });
+    fit(w, size, true);
+    round(w);
     // SAFETY: своё окно; право на передний план даёт клик по трею или второй экземпляр (AllowSetForegroundWindow)
     unsafe { SetForegroundWindow(h as _) };
+}
+
+/// Подогнать окно под его монитор; `back` — и вернуть целиком в рабочую область.
+fn fit(w: &slint::Window, size: (f32, f32), back: bool) {
+    let pos = w.position();
+    let m = if pos.x <= -30000 { monitor_under_cursor() } else { monitor_of(hwnd_of(w)) };
+    let k = scale_on(&m, size);
+    let (x, y) = place((pos.x, pos.y), ((size.0 * k).round() as i32, (size.1 * k).round() as i32), m.work);
+    if back && (x, y) != (pos.x, pos.y) { w.set_position(PhysicalPosition::new(x, y)); }
+    rescale(w, size, k);
 }
 
 /// Окно, которое ещё не ставили, — в центр; остальные целиком возвращаем в рабочую область.
@@ -80,13 +84,13 @@ fn place(pos: (i32, i32), size: (i32, i32), work: rustshoter::capture::Rect) -> 
     (pos.0.min(work.right - size.0).max(work.left), pos.1.min(work.bottom - size.1).max(work.top))
 }
 
-struct Frame { size: (f32, f32), moved: Box<dyn Fn()> }
+struct Frame { size: (f32, f32), moved: Box<dyn Fn(bool)>, dragging: Cell<bool> }
 
-fn subclass(h: isize, size: (f32, f32), moved: impl Fn() + 'static) {
+fn subclass(h: isize, size: (f32, f32), moved: impl Fn(bool) + 'static) {
     // SAFETY: своё окно этого потока; Frame живёт до WM_NCDESTROY, там же и освобождается
     unsafe {
         if GetWindowSubclass(h as _, Some(frame_proc), SUBCLASS, std::ptr::null_mut()) != 0 { return; }
-        let f = Box::into_raw(Box::new(Frame { size, moved: Box::new(moved) }));
+        let f = Box::into_raw(Box::new(Frame { size, moved: Box::new(moved), dragging: Cell::new(false) }));
         if SetWindowSubclass(h as _, Some(frame_proc), SUBCLASS, f as usize) == 0 { drop(Box::from_raw(f)); }
     }
 }
@@ -105,7 +109,12 @@ unsafe extern "system" fn frame_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, id
                 if on_title(x as f32 / k, y as f32 / k, f.size.0) { return HTCAPTION as LRESULT; }
             }
             // перетащили на другой монитор — там окно тоже должно влезть
-            WM_EXITSIZEMOVE => (f.moved)(),
+            WM_ENTERSIZEMOVE => f.dragging.set(true),
+            WM_EXITSIZEMOVE => { f.dragging.set(false); (f.moved)(false); }
+            // сменили масштаб или разрешение при открытом окне. Пока тащат — не вмешиваемся, подгоним в конце
+            WM_DPICHANGED | WM_DISPLAYCHANGE if !f.dragging.get() => (f.moved)(true),
+            // панель задач подросла вслед за масштабом или её передвинули
+            WM_SETTINGCHANGE if w == SPI_SETWORKAREA as usize && !f.dragging.get() => (f.moved)(true),
             WM_NCDESTROY => {
                 RemoveWindowSubclass(h, Some(frame_proc), id);
                 drop(Box::from_raw(data as *mut Frame));

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 pub const REPO: &str = "Ubronies/RustShoter";
 pub const PAGE: &str = "https://github.com/Ubronies/RustShoter";
 const NOT_FOUND: &str = "GitHub ответил 404";
-pub const ISSUES: &str = "https://github.com/Ubronies/RustShoter/issues/new";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
@@ -84,6 +83,8 @@ pub fn https_get(url: &str, mut progress: impl FnMut(u64, u64)) -> Result<Vec<u8
             body.extend_from_slice(&buf[..n as usize]);
             progress(body.len() as u64, total as u64);
         }
+        // WinHTTP не всегда считает обрыв ошибкой: половина exe встала бы на место программы
+        if total > 0 && body.len() as u64 != total as u64 { return Err("файл скачался не полностью".into()); }
         Ok(body)
     }
 }
@@ -104,7 +105,7 @@ pub fn swap_in(exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
     // exe Windows начинается с «MZ»: страница с ошибкой вместо файла не заменит программу
     if new_bytes.len() < 64 * 1024 || !new_bytes.starts_with(b"MZ") { return Err("скачался не exe".into()); }
     let tmp = exe.with_extension("exe.new");
-    std::fs::write(&tmp, new_bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    crate::winsys::write_file(&tmp, new_bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let old = old_path(exe);
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -116,8 +117,15 @@ pub fn swap_in(exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// На старте: убрать `.old`, оставшийся от прошлого обновления.
-pub fn cleanup(exe: &Path) { let _ = std::fs::remove_file(old_path(exe)); }
+/// Новая версия не запустилась — вернуть прежнюю на место.
+pub fn roll_back(exe: &Path) -> Result<(), String> {
+    std::fs::rename(exe, exe.with_extension("exe.new")).and_then(|()| std::fs::rename(old_path(exe), exe)).map_err(|e| e.to_string())
+}
+
+/// На старте: убрать `.old` и `.new`, оставшиеся от прошлого обновления.
+pub fn cleanup(exe: &Path) {
+    for p in [old_path(exe), exe.with_extension("exe.new")] { let _ = std::fs::remove_file(p); }
+}
 
 #[cfg(test)]
 mod tests {
@@ -157,6 +165,10 @@ mod tests {
         swap_in(&exe, &new).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), new);
         assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"MZold");
+        // новая не запустилась — прежняя возвращается
+        roll_back(&exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZold");
+        swap_in(&exe, &new).unwrap();
         cleanup(&exe);
         assert!(!old_path(&exe).exists());
         // мусор вместо exe — программа не тронута

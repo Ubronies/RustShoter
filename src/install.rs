@@ -79,9 +79,6 @@ pub fn refresh_icons_if_updated() {
     let old = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
     if r == 0 && old == env!("CARGO_PKG_VERSION") { return; }
     std::thread::spawn(|| {
-        // удаляем и создаём заново: перезапись того же .lnk «Пуск» может не заметить
-        let _ = std::fs::remove_file(shortcut_path());
-        let _ = std::fs::remove_file(uninstall_shortcut_path());
         let _ = shortcuts(&installed_exe());
         // закреплённый на панели задач ярлык только перезаписываем: удалённый — открепится
         let pinned = winsys::known_folder_roaming_appdata().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\RustShoter.lnk");
@@ -92,8 +89,14 @@ pub fn refresh_icons_if_updated() {
 
 fn shortcuts(target: &Path) -> Result<(), String> {
     std::fs::create_dir_all(rusty_inc()).map_err(|e| e.to_string())?;
-    shortcut(&shortcut_path(), target, "", "RustShoter — скриншоты")?;
-    shortcut(&uninstall_shortcut_path(), target, UNINSTALL_ARG, "Удалить RustShoter")
+    for (lnk, args, desc) in [(shortcut_path(), "", "RustShoter — скриншоты"), (uninstall_shortcut_path(), UNINSTALL_ARG, "Удалить RustShoter")] {
+        // новый файл рядом, потом на место старого: перезапись того же .lnk «Пуск» может не заметить,
+        // а если PowerShell запрещён, прежний ярлык останется цел
+        let tmp = lnk.with_extension("new.lnk");
+        shortcut(&tmp, target, args, desc)?;
+        std::fs::rename(&tmp, &lnk).map_err(|e| format!("{}: {e}", lnk.display()))?;
+    }
+    Ok(())
 }
 
 /// Запись в «Параметры → Приложения» (и «Удалить» в контекстном меню ярлыка в «Пуске»).
@@ -152,6 +155,8 @@ pub fn uninstall() {
     if let Some(d) = rustshoter::settings::Settings::path().parent() { let _ = std::fs::remove_dir_all(d); }
     // история снимков — кэш программы, не папка пользователя
     if let Some(d) = rustshoter::history::dir().parent() { let _ = std::fs::remove_dir_all(d); }
+    // сначала сообщение: пока оно на экране, наш exe занят, и папка не удалилась бы
+    message("RustShoter удалён.", MB_OK | MB_ICONINFORMATION);
     let dir = install_dir();
     if std::env::current_exe().is_ok_and(|e| e.starts_with(&dir)) {
         // свой exe, пока он запущен, не удалить: cmd подождёт ~2 с, пока мы выйдем
@@ -160,7 +165,6 @@ pub fn uninstall() {
     } else {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    message("RustShoter удалён.", MB_OK | MB_ICONINFORMATION);
 }
 
 #[cfg(test)]

@@ -119,15 +119,12 @@ export component Keycaps inherits HorizontalLayout {
 }
 
 export component Toggle inherits Rectangle {
-    in-out property <bool> on;
+    // владелец меняет `on` сам в ответ на toggled, поэтому привязка к модели не рвётся
+    in property <bool> on;
     in property <bool> enabled: true;
-    // владелец меняет `on` сам в ответ на toggled
-    in property <bool> controlled;
     in property <string> label;
     callback toggled(bool);
-    function flip() {
-        if !root.controlled { root.on = !root.on; root.toggled(root.on); } else { root.toggled(!root.on); }
-    }
+    function flip() { root.toggled(!root.on); }
     width: 38px;
     height: 20px;
     border-radius: 10px;
@@ -241,6 +238,19 @@ export component Slider inherits Rectangle {
         }
         moved => { if self.pressed { self.pick(self.mouse-x); } }
     }
+    key := FocusScope {
+        focus-on-click: false;
+        function step(by: float) {
+            let v = clamp(root.value + by, root.minimum, root.maximum);
+            if v != root.value { root.moved(v); root.released(v); }
+        }
+        key-pressed(ev) => {
+            if ev.text == Key.LeftArrow || ev.text == Key.DownArrow { self.step(-1); return accept; }
+            if ev.text == Key.RightArrow || ev.text == Key.UpArrow { self.step(1); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: key.has-focus; }
 }
 
 // Выбранный пункт и стрелка; список открывается под ними.
@@ -281,12 +291,25 @@ export component ComboBox inherits Rectangle {
         Text { text: "\u{E70D}"; color: Theme.secondary; font-family: Theme.icons; font-size: 10px; vertical-alignment: center; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { popup.show(); } }
-    key := Press { activate => { popup.show(); } }
+    key := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if ev.text == Key.Return || ev.text == Key.Space { popup.show(); return accept; }
+            if ev.text == Key.DownArrow && root.selected + 1 < root.options.length { root.chosen(root.selected + 1); return accept; }
+            if ev.text == Key.UpArrow && root.selected > 0 { root.chosen(root.selected - 1); return accept; }
+            reject
+        }
+    }
     FocusRing { show: key.has-focus; }
+    // мерка: список шириной по самому длинному пункту, а не по выбранному — имена устройств не обрезаются
+    Rectangle {
+        visible: false; width: 0px; height: 0px;
+        widest := VerticalLayout { for o in root.options: Text { text: o; font-family: Theme.font; font-size: Theme.small; } }
+    }
     popup := PopupWindow {
-        x: 0;
+        x: root.width - self.width;
         y: root.height + 3px;
-        width: root.width;
+        width: max(root.width, min(420px, widest.preferred-width + 30px));
         Rectangle { background: Theme.card; border-radius: Theme.radius-control; border-width: Theme.hair; border-color: Theme.line; }
         VerticalLayout {
             padding: 4px;
@@ -313,6 +336,7 @@ export component ComboBox inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> text <=> ti.text;
     callback edited(string);
+    public function start() { ti.focus(); }
     height: 34px;
     border-radius: Theme.radius-control;
     border-width: Theme.hair;

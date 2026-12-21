@@ -31,6 +31,13 @@ pub fn known_folder_local_appdata() -> PathBuf { known_folder(&FOLDERID_LocalApp
 /// %APPDATA% от самой Windows: переменная окружения у процесса бывает странной (MSIX-песочница).
 pub fn known_folder_roaming_appdata() -> PathBuf { known_folder(&FOLDERID_RoamingAppData) }
 
+/// Записать файл и дождаться диска: после внезапного выключения он не окажется пустым.
+pub fn write_file(p: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = std::fs::File::create(p)?;
+    io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()
+}
+
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const KEYBOARD: &str = r"Control Panel\Keyboard";
 const SNIP: &str = "PrintScreenKeyForSnippingEnabled";
@@ -44,8 +51,6 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
     let (key, name) = (wide(RUN), wide("RustShoter"));
     // SAFETY: строки с NUL живут до конца вызова
     unsafe {
-        // запись старой версии (до переименования) указывает на старый exe
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), wide(crate::settings::OLD_NAME).as_ptr());
         if !on {
             let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
             return if r == 2 /* ERROR_FILE_NOT_FOUND */ { Ok(()) } else { check(r) };
@@ -73,8 +78,8 @@ pub fn snipping_prtscr_enabled() -> bool {
     let (mut v, mut n) = (0u32, 4u32);
     // SAFETY: буфер на 4 байта под DWORD
     let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&mut v as *mut u32).cast(), &mut n) };
-    // на Windows 11 без значения функция включена по умолчанию
-    if r == 0 { v == 1 } else { true }
+    // без значения функция включена по умолчанию только на Windows 11
+    if r == 0 { v == 1 } else { !is_win10() }
 }
 
 /// Уровень белого для SDR-контента на мониторе (ползунок «Яркость SDR-контента»), в единицах scRGB
