@@ -36,7 +36,8 @@ pub fn to_clipboard(img: &RgbaImage) -> Result<(), String> {
 
 /// Файл в буфер обмена (как «Копировать» в Проводнике): вставляется в мессенджер, письмо, папку.
 pub fn file_to_clipboard(path: &std::path::Path) -> Result<(), String> {
-    arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[path])).map_err(|e| format!("буфер обмена: {e}"))
+    // file_list в arboard добавляет файл к прежнему содержимому: без очистки вставлялось бы старое
+    arboard::Clipboard::new().and_then(|mut c| { c.clear()?; c.set().file_list(&[path]) }).map_err(|e| format!("буфер обмена: {e}"))
 }
 
 /// Файл в папке скриншотов по шаблону имени; папку создаёт, существующие файлы не затирает.
@@ -124,6 +125,26 @@ mod tests {
         holder.join().unwrap();
         assert!(r.is_err(), "занятый буфер — ошибка");
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "но файл сохранён");
+    }
+
+    /// Своя оконная станция — свой буфер обмена, пользовательский не трогаем. Меняет весь процесс, поэтому только отдельно:
+    /// `cargo test --lib -- --ignored video_replaces_old_clipboard`.
+    #[test]
+    #[ignore]
+    fn video_replaces_old_clipboard() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, sa: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+            fn SetProcessWindowStation(h: *mut std::ffi::c_void) -> i32;
+        }
+        // SAFETY: безымянная станция этого процесса; 0x37F — WINSTA_ALL_ACCESS
+        unsafe { assert_ne!(SetProcessWindowStation(CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null())), 0) };
+        let f = tempfile::NamedTempFile::new().unwrap();
+        arboard::Clipboard::new().unwrap().set_text("старое").unwrap();
+        file_to_clipboard(f.path()).unwrap();
+        let mut c = arboard::Clipboard::new().unwrap();
+        assert_eq!(c.get().file_list().unwrap().len(), 1);
+        assert!(c.get_text().is_err(), "старый текст остался в буфере рядом с файлом");
     }
 
     #[test]
