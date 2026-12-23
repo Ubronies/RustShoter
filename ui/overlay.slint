@@ -646,16 +646,16 @@ export component Overlay inherits Window {
         y: max(ht + 4px, min(to-bottom ? pb - self.height : pt, hb - self.height - 4px));
         sbl := VerticalLayout {
             padding: 4px;
-            // от угла рамки: крестик за чертой, «Сохранить», «Копировать»; остальное выше
+            // порядок выбрал владелец: главное сверху, крестик внизу за чертой
             for a in [
+                { id: "deliver", icon: StudioIcons.copy, tip: root.with-file ? "Скопировать и сохранить (Enter)" : "Скопировать (Enter)" },
+                { id: "save-as", icon: StudioIcons.save, tip: "Сохранить как (Ctrl+S)" },
                 { id: "ocr", icon: StudioIcons.ocr, tip: "Распознать текст" },
                 { id: "pin", icon: StudioIcons.pin, tip: "Закрепить поверх окон" },
                 { id: "print", icon: StudioIcons.print, tip: "Печать" },
-                { id: "deliver", icon: StudioIcons.copy, tip: root.with-file ? "Скопировать и сохранить (Enter)" : "Скопировать (Enter)" },
-                { id: "save-as", icon: StudioIcons.save, tip: "Сохранить как (Ctrl+S)" },
                 { id: "close", icon: StudioIcons.close, tip: "Закрыть (Esc)" },
             ]: VerticalLayout {
-                padding-top: a.id == "ocr" ? 0px : 2px;
+                padding-top: a.id == "deliver" ? 0px : 2px;
                 spacing: 2px;
                 if a.id == "close": Rectangle { height: 1px; background: Theme.line; }
                 IconButton {
