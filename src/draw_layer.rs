@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Сколько рисунок тает, когда его время вышло.
@@ -90,6 +90,8 @@ impl Layer {
         self.redraw();
     }
 
+    fn undo(&mut self) { self.items.pop(); self.redraw(); }
+
     fn clock(&self) {
         // SAFETY: таймер своего окна
         unsafe { if self.fade > 0 && !self.items.is_empty() { SetTimer(self.win.hwnd(), TIMER, 33, None); } else { KillTimer(self.win.hwnd(), TIMER); } }
@@ -105,7 +107,9 @@ impl Layer {
 
     fn key(&mut self, unit: u16) {
         match unit {
-            0x0D => return self.done(),
+            // Shift+Enter — новая строка
+            // SAFETY: чтение состояния клавиши этого потока
+            0x0D if unsafe { GetKeyState(VK_SHIFT as i32) } >= 0 => return self.done(),
             0x1B => { self.live = None; return self.done(); }
             0xD800..=0xDBFF => { self.high = unit; return; }
             _ => {}
@@ -113,6 +117,7 @@ impl Layer {
         let Some(Shape::Text { text, .. }) = self.live.as_mut() else { return };
         match unit {
             0x08 => { text.pop(); }
+            0x0D => text.push('\n'),
             0xDC00..=0xDFFF => text.extend(char::decode_utf16([self.high, unit]).flatten()),
             u if u >= 0x20 => text.extend(char::from_u32(u as u32)),
             _ => return,
@@ -158,7 +163,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                 unsafe { ReleaseCapture() };
             }
             // правая кнопка — убрать последнюю фигуру
-            WM_RBUTTONUP => { ly.items.pop(); ly.redraw(); }
+            WM_RBUTTONUP => ly.undo(),
             WM_CHAR if ly.typing.is_some() => ly.key(w as u16),
             WM_TIMER if w == TIMER => ly.tick(),
             _ => return false,
@@ -176,6 +181,15 @@ pub fn show(x: i32, y: i32, w: u32, h: u32, (color, thickness): (u32, u8), tool:
     let mut ly = Layer { win, at: (x, y), items: Vec::new(), live: None, typing: None, high: 0, pm, tool: TOOLS[tool.clamp(0, 8) as usize], color, thickness, fade, shown: Instant::now() };
     ly.redraw();
     L.with(|c| *c.borrow_mut() = Some(ly));
+    rustshoter::hotkeys::catch_esc(true);
+}
+
+/// «Убрать последний рисунок» на панели.
+pub fn undo() { L.with(|c| if let Some(ly) = c.borrow_mut().as_mut() { ly.undo(); }); }
+
+/// Esc бросает недопечатанный текст; false — текста не было.
+pub fn cancel_text() -> bool {
+    L.with(|c| c.borrow_mut().as_mut().filter(|ly| ly.typing.is_some()).map(|ly| ly.key(0x1B)).is_some())
 }
 
 /// Поменять инструмент, цвет и время исчезновения на ходу; недопечатанный текст остаётся на экране.
@@ -190,6 +204,7 @@ pub fn set(tool: i32, color: u32, fade: u8) {
 /// Выключить: окно и рисунки исчезают, клики снова проходят к окнам под областью.
 pub fn hide() {
     let ly = L.with(|c| c.borrow_mut().take());
+    if ly.is_some() { rustshoter::hotkeys::catch_esc(false); }
     // SAFETY: окно, у которого забирали ввод на время текста
     if let Some(prev) = ly.and_then(|l| l.typing) { unsafe { SetForegroundWindow(prev) }; }
 }
@@ -230,6 +245,10 @@ mod tests {
         let m = rustshoter::capture::monitor_under_cursor();
         rustshoter::capture::grab_rect(&m, rustshoter::capture::Rect { left: 100, top: 100, right: 600, bottom: 400 }).unwrap().save(dir.join("draw.png")).unwrap();
         let count = || L.with(|c| c.borrow().as_ref().unwrap().items.len());
+        // начатый текст Esc бросает, готовое не трогает
+        let n = count();
+        unsafe { SendMessageW(h, WM_LBUTTONDOWN, 0, at(20, 20)); SendMessageW(h, WM_CHAR, 'я' as usize, 0) };
+        assert!(cancel_text() && !cancel_text() && count() == n);
         let before = count();
         pump(2200);
         let after = count();

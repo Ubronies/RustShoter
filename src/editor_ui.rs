@@ -1,7 +1,7 @@
 //! Редактор поверх оверлея: пометки на выделенном кропе, итог — в буфер/файл/печать/OCR/закрепить.
 use crate::{overlay, tray, Overlay, PxRect};
 use image::RgbaImage;
-use rustshoter::capture::Shot;
+use rustshoter::capture::{self, Shot};
 use rustshoter::editor::{size_for, Doc, Pt, Shape, Tool};
 use rustshoter::output;
 use rustshoter::settings::Settings;
@@ -24,6 +24,8 @@ struct Ed {
     /// выбранная «Рукой» пометка
     sel: Option<usize>,
     grab: Option<Grab>,
+    /// правят готовый текст: его номер и он сам, на экране вместо него — поле ввода
+    retext: Option<(usize, Shape)>,
     /// серия мелких правок одной пометки (стрелки, ползунок толщины) отменяется целиком
     series: bool,
     settings: Settings,
@@ -83,6 +85,7 @@ fn show(ui: &Overlay, ed: &mut Ed) {
     ui.set_locked(!ed.doc.shapes.is_empty());
     ui.set_preview_at(ed.rect.clone());
     ui.set_next_number(ed.doc.next_number() as i32);
+    ui.set_can_undo(ed.doc.can_undo());
 }
 
 fn set_preview(ui: &Overlay, img: &RgbaImage) {
@@ -104,19 +107,34 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     let r = PxRect { x: rect.0 as i32, y: rect.1 as i32, w: rect.2 as i32, h: rect.3 as i32 };
     let base = crop(&shot, &r);
     if !settings.always_editor {
-        if let Err(e) = output::deliver(&base, settings, &title) { tray::toast("RustShoter", &format!("Не сохранилось: {e}")); }
+        let done = output::deliver(&base, settings, &title);
         crate::history_ui::remember(&base);
-        return overlay::close();
+        overlay::close();
+        // редактора не было — говорим сами, что снимок готов
+        return match done {
+            Ok(file) => {
+                let at = (shot.origin.0 + r.x + r.w / 2, shot.origin.1 + r.y + r.h / 2);
+                crate::layered::flash(if file.is_some() { "Скопировано и сохранено" } else { "Скопировано" }, capture::monitor_under_cursor().scale, at);
+            }
+            Err(e) => tray::toast("RustShoter", &format!("Не сохранилось: {e}")),
+        };
     }
+    overlay::reveal(&edit(shot, r, base, title, settings));
+}
+
+/// Редактор на оверлее, ещё не показанный.
+fn edit(shot: Shot, r: PxRect, base: RgbaImage, title: String, settings: &Settings) -> Overlay {
     let ui = overlay::prepare(&shot);
     ui.set_sel(r.clone());
     ui.set_has_sel(true);
     ui.set_done(true);
+    ui.set_home(overlay::home(&shot, &r));
+    ui.set_with_file(settings.also_save_file);
     ui.set_editing(true);
     ui.set_tool(HAND);
     ui.set_thickness(settings.thickness as i32);
     ui.set_ink(slint::Color::from_rgb_u8((settings.color >> 16) as u8, (settings.color >> 8) as u8, settings.color as u8));
-    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, sel: None, grab: None, series: false, settings: settings.clone(), title, pending: false }));
+    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, sel: None, grab: None, retext: None, series: false, settings: settings.clone(), title, pending: false }));
 
     let w = ui.as_weak();
     let e = ed.clone();
@@ -201,14 +219,53 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     ui.on_put_text(move |x, y, text| {
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
         let at = Pt { x: (x - ed.rect.x) as f32, y: (y - ed.rect.y) as f32 };
-        ed.doc.push(Shape::Text { at, text: text.into(), size: size_for(Tool::Text, ui.get_thickness().clamp(1, 20) as u8), color: rgb(ui.get_ink()) });
+        let size = if ui.get_text_px() > 0.0 { ui.get_text_px() } else { size_for(Tool::Text, ui.get_thickness().clamp(1, 20) as u8) };
+        let mut new = Shape::Text { at, text: text.trim_end().into(), size, color: rgb(ui.get_ink()) };
+        let empty = text.trim().is_empty();
+        match ed.retext.take() {
+            Some((i, old)) => {
+                if let (Shape::Text { at, .. }, Shape::Text { at: was, .. }) = (&mut new, &old) { *at = *was; }
+                ed.doc.shapes[i] = old.clone();
+                if empty { ed.doc.remove(i); } else if new != old { ed.doc.checkpoint(); ed.doc.shapes[i] = new; }
+            }
+            None if empty => return,
+            None => ed.doc.push(new),
+        }
         show(&ui, &mut ed);
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_take_text(move |x, y| {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return false };
+        let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
+        let Some(i) = ed.doc.at(p) else { return false };
+        let old = ed.doc.shapes[i].clone();
+        let Shape::Text { at, text, size, color } = &old else { return false };
+        ui.set_text_x(at.x.round() as i32 + ed.rect.x);
+        ui.set_text_y(at.y.round() as i32 + ed.rect.y);
+        ui.set_text_px(*size);
+        ui.set_ink(slint::Color::from_rgb_u8((color >> 16) as u8, (color >> 8) as u8, *color as u8));
+        ui.set_typed(text.as_str().into());
+        if let Shape::Text { text, .. } = &mut ed.doc.shapes[i] { text.clear(); }
+        (ed.sel, ed.grab, ed.retext) = (None, None, Some((i, old)));
+        show(&ui, &mut ed);
+        true
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_drop_text(move || {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        if let Some((i, old)) = ed.retext.take() { ed.doc.shapes[i] = old; show(&ui, &mut ed); }
     });
     let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_undo(move || {
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
         (ed.sel, ed.series) = (None, false);
         if ed.doc.undo() { show(&ui, &mut ed); }
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_redo(move || {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        (ed.sel, ed.series) = (None, false);
+        if ed.doc.redo() { show(&ui, &mut ed); }
     });
     let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_sel_changed(move |r| {
@@ -218,6 +275,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let base = crop(&ed.shot, &r);
         ed.doc.recrop(base, dx, dy);
         ed.rect = r;
+        ui.set_home(overlay::home(&ed.shot, &ed.rect));
         show(&ui, &mut ed);
     });
     let e = ed.clone();
@@ -226,18 +284,25 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let p = ed.shot.image.get_pixel((x.max(0) as u32).min(ed.shot.image.width() - 1), (y.max(0) as u32).min(ed.shot.image.height() - 1));
         slint::Color::from_rgb_u8(p[0], p[1], p[2])
     });
-    let w = ui.as_weak();
-    ui.on_cancel(move || { if let Some(ui) = w.upgrade() { finish(&ui); } });
+    // закрыли с пометками — работа не пропадает, снимок остаётся в истории
+    let leave = |ui: &Overlay, ed: &Ed| {
+        if !ed.doc.shapes.is_empty() { crate::history_ui::remember(&ed.doc.render()); }
+        finish(ui);
+    };
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_cancel(move || { if let Some(ui) = w.upgrade() { leave(&ui, &e.borrow()); } });
     let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_act(move |what| {
         let Some(ui) = w.upgrade() else { return };
         let ed = e.borrow();
         let img = ed.doc.render();
-        let fail = |e: String| tray::toast("RustShoter", &e);
+        // уведомление Windows под редактором не видно — говорим в нём самом
+        let fail = |e: String| { rustshoter::log::line(&e); ui.set_status(e.as_str().into()) };
+        ui.set_status("".into());
         // в историю — только то, что действительно ушло пользователю
         let done = |img: &RgbaImage| { crate::history_ui::remember(img); finish(&ui); };
         match what.as_str() {
-            // ошибка сохранения — тост, редактор остаётся открытым, снимок не потерян
+            // при ошибке редактор остаётся открытым, снимок не потерян
             "deliver" => match output::deliver(&img, &ed.settings, &ed.title) {
                 Ok(_) => done(&img),
                 Err(e) => fail(format!("Не сохранилось: {e}")),
@@ -246,7 +311,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
                 Ok(()) => done(&img),
                 Err(e) => fail(e),
             },
-            "save-as" => match crate::actions::save_as_dialog(overlay::hwnd_of(ui.window()), &img, &ed.settings, &ed.title) {
+            "save-as" => match (crate::actions::save_as_dialog(overlay::hwnd_of(ui.window()), &img, &ed.settings, &ed.title), overlay::ignore_esc()).0 {
                 Ok(Some(_)) => done(&img),
                 Ok(None) => {}
                 Err(e) => fail(format!("Не сохранилось: {e}")),
@@ -288,12 +353,12 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
                     });
                 });
             }
-            _ => finish(&ui),
+            _ => leave(&ui, &ed),
         }
     });
 
     show(&ui, &mut ed.borrow_mut());
-    overlay::reveal(&ui);
+    ui
 }
 
 #[cfg(test)]
@@ -305,6 +370,56 @@ mod tests {
         assert_eq!(TOOLS[0], Tool::Arrow);
         assert_eq!(TOOLS[6], Tool::Text);
         assert_eq!(TOOLS[8], Tool::Blur);
+    }
+
+    /// Текст в две строки, правка двойным щелчком «Рукой», Esc возвращает прежний, отмена и возврат.
+    #[test]
+    fn text_is_edited_in_place() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        crate::test_ui::init();
+        let image = RgbaImage::from_pixel(400, 300, image::Rgba([255; 4]));
+        let ui = edit(Shot { image: image.clone(), origin: (0, 0) }, PxRect { x: 0, y: 0, w: 400, h: 300 }, image, String::new(), &Settings::default());
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        let w = ui.window();
+        w.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let ink = || ui.get_preview().to_rgba8().unwrap().as_slice().iter().filter(|p| p.g < 200).count();
+        let key = |t: slint::SharedString| for e in [WindowEvent::KeyPressed { text: t.clone() }, WindowEvent::KeyReleased { text: t.clone() }] { w.dispatch_event(e); };
+        let click = |x: f32, y: f32, n: usize| for _ in 0..n {
+            let position = slint::LogicalPosition::new(x, y);
+            for e in [WindowEvent::PointerPressed { position, button: PointerEventButton::Left }, WindowEvent::PointerReleased { position, button: PointerEventButton::Left }] { w.dispatch_event(e); }
+        };
+        // «Текст» — восьмая кнопка панели
+        key("8".into());
+        assert_eq!(ui.get_tool(), 6);
+        click(40.0, 60.0, 1);
+        key("Н".into());
+        w.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+        key(Key::Return.into());
+        w.dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+        assert_eq!(ui.get_typed(), "Н\n", "Shift+Enter — новая строка");
+        key("Н".into());
+        key(Key::Return.into());
+        let two = ink();
+        assert!(two > 40 && ui.get_can_undo(), "две строки на снимке: {two}");
+
+        // Esc во время правки возвращает прежний текст
+        key("1".into());
+        click(46.0, 72.0, 2);
+        assert_eq!((ui.get_typed().as_str(), ink()), ("Н\nН", 0), "вместо текста — поле ввода");
+        ui.invoke_escape();
+        assert_eq!(ink(), two);
+        // дописали букву
+        click(46.0, 72.0, 2);
+        key("Н".into());
+        key(Key::Return.into());
+        let three = ink();
+        assert!(three > two, "{three} и {two}");
+        ui.invoke_undo();
+        assert_eq!(ink(), two);
+        ui.invoke_redo();
+        assert_eq!(ink(), three);
+        overlay::close();
     }
 
     #[test]

@@ -1,6 +1,6 @@
-// История: последние 20 снимков, все на одном экране без прокрутки. Щелчок — снова в буфер, двойной — в редактор.
+// История: последние 20 снимков, все на одном экране без прокрутки. Щелчок — снова в буфер, двойной — в редактор. С клавиатуры: Enter, F2 и Delete.
 import { Theme } from "theme.slint";
-import { Label, Caption, Heading, Edge, TitleBar, Button, Press, FocusRing } from "controls.slint";
+import { Label, Caption, Heading, Edge, TitleBar, Button, FocusRing } from "controls.slint";
 
 // Размер повторён в src/history_ui.rs (SIZE).
 export component HistoryWindow inherits Window {
@@ -16,8 +16,15 @@ export component HistoryWindow inherits Window {
     in property <[string]> times;
     in property <string> status;
     in property <bool> loading;
+    // только что скопированный снимок: ответ под ним самим
+    in property <int> copied: -1;
+    // сочетание «Область» — для пустой истории
+    in property <string> hotkey;
+    // снимок, которому вернуть клавиатуру, когда список перечитан
+    in-out property <int> focus-at: -1;
     callback copy(int);
     callback edit(int);
+    callback remove(int);
     callback open-folder();
     callback minimize-clicked();
     callback close-clicked();
@@ -31,14 +38,14 @@ export component HistoryWindow inherits Window {
         Heading { x: 34px; y: 48px; text: "История"; }
         Caption {
             x: 142px; y: 58px; width: 600px; wrap: no-wrap; overflow: elide;
-            text: root.status != "" ? root.status : root.shots.length == 0 ? "" : "Щелчок копирует снимок, двойной открывает редактор";
+            text: root.status != "" ? root.status : root.shots.length == 0 ? "" : "Щелчок копирует снимок, двойной открывает редактор, Delete убирает в корзину";
         }
         Button { x: parent.width - self.width - 34px; y: 49px; width: self.min-width; text: "Открыть папку"; clicked => { root.open-folder(); } }
         if shots.length == 0: VerticalLayout {
             x: 0; y: 34px; width: parent.width; height: parent.height - 34px;
             alignment: center; spacing: 4px;
             Label { text: root.loading ? "Загружаю снимки…" : "Снимков пока нет"; horizontal-alignment: center; }
-            if !root.loading: Caption { text: "Сделайте первый: здесь останутся последние 20"; horizontal-alignment: center; }
+            if !root.loading: Caption { text: (root.hotkey != "" ? "Нажмите " + root.hotkey : "Сделайте первый") + ": здесь останутся последние 20"; horizontal-alignment: center; }
         }
         for s[i] in root.shots: Rectangle {
             // 28 + 6 px поля ячейки: картинки встают ровно под заголовок
@@ -56,13 +63,23 @@ export component HistoryWindow inherits Window {
                 background: Theme.side;
                 Image { width: parent.width - 2px; height: parent.height - 2px; source: s; image-fit: contain; }
             }
-            Caption { x: 7px; y: 97px; text: root.times[i]; }
+            Caption { x: 7px; y: 97px; text: root.copied == i ? "Скопировано" : root.times[i]; color: root.copied == i ? Theme.accent : Theme.secondary; }
             ta := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.copy(i); }
+                clicked => { key.focus(); root.copy(i); }
                 double-clicked => { root.edit(i); }
             }
-            key := Press { activate => { root.copy(i); } }
+            key := FocusScope {
+                focus-on-click: false;
+                init => { if i == min(root.focus-at, root.shots.length - 1) { self.focus(); } }
+                changed has-focus => { if self.has-focus { root.focus-at = i; } }
+                key-pressed(ev) => {
+                    if ev.text == Key.Return || ev.text == Key.Space { root.copy(i); return accept; }
+                    if ev.text == Key.F2 { root.edit(i); return accept; }
+                    if ev.text == Key.Delete { root.remove(i); return accept; }
+                    reject
+                }
+            }
             FocusRing { show: key.has-focus; }
         }
         Edge {}

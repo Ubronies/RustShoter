@@ -27,6 +27,8 @@ thread_local! {
     static WIN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
     /// Новое окно — обычное, с кнопкой на панели задач.
     static TASKBAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Esc зажат с прошлого окна: ждём, пока отпустят.
+    static ESC_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Пока оверлей на экране — следим за Esc сами: фокус мог уйти к ползунку толщины, и до окна Esc не дойдёт.
     static ESC: slint::Timer = slint::Timer::default();
 }
@@ -86,6 +88,9 @@ pub fn prewarm() { let _ = window(); }
 /// Оверлей сейчас на экране.
 pub fn is_open() -> bool { WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.window().is_visible())) }
 
+/// Esc, пойманный не самим окном.
+pub fn escape() { if let Some(ui) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) { ui.invoke_escape(); } }
+
 /// Закрыть оверлей. Окно не уничтожаем, а прячем; кадр стираем, чтобы при следующем показе
 /// не мелькнул старый снимок.
 pub fn close() {
@@ -128,24 +133,35 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
         Err(e) => { crate::tray::toast("RustShoter", &format!("Не удалось снять экран: {e}")); return finish(&done, Outcome::Cancelled); }
     };
     let (w, h) = (shot.image.width(), shot.image.height());
+    let title = fg.as_ref().map(|f| f.1.clone()).unwrap_or_default();
     match mode {
-        Mode::Monitor => return finish(&done, Outcome::Selected { rect: (0, 0, w, h), shot, title: String::new(), flip: false }),
+        // весь кадр сразу в редактор: там рамку можно ужать
+        Mode::Monitor | Mode::Desktop => return finish(&done, Outcome::Selected { rect: (0, 0, w, h), shot, title, flip: false }),
         Mode::Window => {
             return match fg.as_ref().and_then(|(r, t)| to_local(*r, &shot).map(|rc| (rc, t.clone()))) {
                 Some((rect, title)) => finish(&done, Outcome::Selected { shot, rect, title, flip: false }),
                 None => finish(&done, Outcome::Cancelled),
             };
         }
-        Mode::Region | Mode::Desktop | Mode::Record | Mode::Scroll => {}
+        Mode::Region | Mode::Record | Mode::Scroll => {}
     }
 
     // область под запись и прокрутку не запоминаем и в редактор не отдаём
     let area_only = matches!(mode, Mode::Record | Mode::Scroll);
     let ui = prepare(&shot);
     ui.set_record_mode(area_only);
-    if settings.remember_area && !area_only {
-        let dev = mon.as_ref().map(|m| m.device.as_str()).unwrap_or("*");
-        if let Some(a) = settings.last_area.as_ref().filter(|a| a.monitor == dev).and_then(|a| a.clamp_to(w, h)) {
+    ui.set_hint(match mode {
+        Mode::Record => format!("Видео: выделите область. {}", match (&settings.mic, &settings.system_audio) {
+            (Some(_), Some(_)) => "Микрофон и звук компьютера включены",
+            (Some(_), None) => "Микрофон включён",
+            (None, Some(_)) => "Звук компьютера включён",
+            (None, None) => "Без звука",
+        }),
+        Mode::Scroll => "Снимок с прокруткой: выделите часть страницы, которая прокручивается".into(),
+        _ => "Выделите область. Enter снимет весь экран, правая кнопка откроет меню".into(),
+    }.into());
+    if let Some(m) = mon.filter(|_| settings.remember_area && !area_only) {
+        if let Some(a) = settings.last_area.as_ref().filter(|a| a.monitor == m.device).and_then(|a| a.clamp_to(w, h)) {
             ui.set_sel(PxRect { x: a.x, y: a.y, w: a.w as i32, h: a.h as i32 });
             ui.set_has_sel(true);
         }
@@ -153,10 +169,10 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
 
     let shot = Rc::new(RefCell::new(Some(shot)));
     {
-        let (done, shot) = (done.clone(), shot.clone());
+        let (done, shot, title) = (done.clone(), shot.clone(), title.clone());
         ui.on_finished(move |r, flip| {
             let Some(s) = shot.borrow_mut().take() else { return };
-            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title: String::new(), flip });
+            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title: title.clone(), flip });
         });
     }
     {
@@ -169,7 +185,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
             let Some(s) = shot.borrow_mut().take() else { return };
             let full = (0, 0, s.image.width(), s.image.height());
             match i {
-                0 => finish(&done, Outcome::Selected { shot: s, rect: full, title: String::new(), flip: false }),
+                0 => finish(&done, Outcome::Selected { shot: s, rect: full, title: title.clone(), flip: false }),
                 1 => {
                     // done ещё не вызван — передаём его новому оверлею на все экраны. Не отсюда же:
                     // open_with переназначает on_menu, а Slint падает, если обработчик меняют, пока он работает
@@ -197,6 +213,8 @@ pub fn prepare(shot: &Shot) -> Overlay {
     ui.set_has_sel(false);
     ui.set_editing(false);
     ui.set_status("".into());
+    ui.set_hint("".into());
+    ui.set_home(PxRect { x: 0, y: 0, w: w as i32, h: h as i32 });
     ui.set_locked(false);
     ui.set_sel(PxRect { x: 0, y: 0, w: 0, h: 0 });
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);
@@ -218,18 +236,38 @@ pub fn reveal(ui: &Overlay) {
     // SAFETY: hwnd — наше живое окно
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd as _) };
     let weak = ui.as_weak();
-    // Esc, зажатый в момент открытия, не считается: ждём, пока его отпустят
-    let held = std::cell::Cell::new(true);
+    ignore_esc();
     ESC.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || {
         // SAFETY: просто чтение состояния клавиши
         let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0;
-        let pressed = down && !held.replace(down);
+        let pressed = down && !ESC_HELD.with(|h| h.replace(down));
         // фокус у самого редактора — он и так получил Esc, второй раз не зовём. Но «фокус» Slint — внутри окна:
         // если окно не активно в Windows, Esc до него не дошёл
         // SAFETY: без аргументов
         let active = hwnd == 0 || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize == hwnd;
         if let Some(ui) = weak.upgrade().filter(|_| pressed) { if !(ui.get_keys_own() && active) { ui.invoke_escape(); } }
     }));
+}
+
+/// Esc, зажатый сейчас, — не нам: им закрыли прошлое окно или диалог «Сохранить как».
+pub fn ignore_esc() { ESC_HELD.with(|h| h.set(true)); }
+
+/// Монитор для панелей редактора, в пикселях кадра: под мышью, если рамка его задевает, иначе — где рамки больше.
+/// На снимке всех экранов угол рамки бывает там, где экрана нет вовсе.
+pub fn home(shot: &Shot, sel: &PxRect) -> PxRect {
+    let mouse = capture::monitor_under_cursor().rect;
+    let all: Vec<Rect> = capture::monitors().iter().map(|m| m.rect).collect();
+    home_of(&all, mouse, shot, sel)
+}
+
+fn home_of(all: &[Rect], mouse: Rect, shot: &Shot, sel: &PxRect) -> PxRect {
+    let share = |m: &Rect| to_local(*m, shot).map_or(0, |(x, y, w, h)| {
+        let side = |a0: i32, a1: i32, b0: i32, b1: i32| (a1.min(b1) - a0.max(b0)).max(0) as i64;
+        side(sel.x, sel.x + sel.w, x as i32, (x + w) as i32) * side(sel.y, sel.y + sel.h, y as i32, (y + h) as i32)
+    });
+    let best = if share(&mouse) > 0 { Some(mouse) } else { all.iter().copied().max_by_key(share).filter(|m| share(m) > 0) };
+    let (x, y, w, h) = best.and_then(|m| to_local(m, shot)).unwrap_or((0, 0, shot.image.width(), shot.image.height()));
+    PxRect { x: x as i32, y: y as i32, w: w as i32, h: h as i32 }
 }
 
 /// Следующее окно родится за экраном, но с кнопкой на панели задач; на место его ставит `frame::show`.
@@ -253,6 +291,51 @@ mod tests {
         let r = Rect { left: -100, top: 100, right: 300, bottom: 200 };
         assert_eq!(to_local(r, &s), Some((2460, 100, 100, 100)));
         assert_eq!(to_local(Rect { left: 10, top: 0, right: 20, bottom: 10 }, &s), None);
+    }
+
+    #[test]
+    fn panels_stay_on_real_monitor() {
+        // слева 2560×1440, справа 1920×1080 по верхнему краю: под правым экрана нет
+        let (a, b) = (Rect { left: 0, top: 0, right: 2560, bottom: 1440 }, Rect { left: 2560, top: 0, right: 4480, bottom: 1080 });
+        let s = shot(0, 0, 4480, 1440);
+        let full = PxRect { x: 0, y: 0, w: 4480, h: 1440 };
+        assert_eq!(home_of(&[a, b], b, &s, &full), PxRect { x: 2560, y: 0, w: 1920, h: 1080 }, "под мышью");
+        // мышь на левом, рамка целиком на правом
+        assert_eq!(home_of(&[a, b], a, &s, &PxRect { x: 3000, y: 100, w: 500, h: 500 }).x, 2560);
+        // снимок одного монитора
+        assert_eq!(home_of(&[a, b], a, &shot(2560, 0, 1920, 1080), &PxRect { x: 5, y: 5, w: 50, h: 50 }), PxRect { x: 0, y: 0, w: 1920, h: 1080 });
+    }
+
+    #[test]
+    fn keyboard_only_selection() {
+        use slint::platform::{Key, WindowEvent};
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        ui.show().unwrap();
+        ui.invoke_reset();
+        let (menu, got) = (Rc::new(std::cell::Cell::new(-1)), Rc::new(RefCell::new(None)));
+        let (m, g) = (menu.clone(), got.clone());
+        ui.on_menu(move |i| m.set(i));
+        ui.on_finished(move |r, _| *g.borrow_mut() = Some(r));
+        let w = ui.window();
+        w.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let tap = |k: Key| for e in [WindowEvent::KeyPressed { text: k.into() }, WindowEvent::KeyReleased { text: k.into() }] { w.dispatch_event(e); };
+        tap(Key::Return);
+        assert_eq!(menu.replace(-1), 0, "без рамки — весь экран");
+        // меню правой кнопки с клавиатуры: второй пункт — «Все экраны»
+        tap(Key::Menu);
+        tap(Key::DownArrow);
+        tap(Key::Return);
+        assert_eq!(menu.get(), 1);
+        tap(Key::RightArrow);
+        assert_eq!(ui.get_sel(), PxRect { x: 100, y: 75, w: 200, h: 150 }, "первая стрелка ставит рамку в середину");
+        w.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+        tap(Key::RightArrow);
+        w.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        tap(Key::Return);
+        assert_eq!(*got.borrow(), Some(PxRect { x: 120, y: 75, w: 200, h: 150 }));
     }
 
     #[test]

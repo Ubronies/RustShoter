@@ -142,6 +142,19 @@ pub fn open_folder(dir: &std::path::Path) {
     open(&dir.to_string_lossy());
 }
 
+/// Файл — в корзину; false — не вышло.
+pub fn recycle(file: &std::path::Path) -> bool {
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+    // список путей кончается вторым нулём
+    let from: Vec<u16> = wide(&file.to_string_lossy()).into_iter().chain([0]).collect();
+    // SAFETY: простая C-структура, список путей живёт до конца вызова
+    unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        (op.wFunc, op.pFrom, op.fFlags) = (FO_DELETE, from.as_ptr(), (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16);
+        SHFileOperationW(&mut op) == 0 && !file.exists()
+    }
+}
+
 /// Распознать текст встроенным распознавателем Windows (языки — из профиля пользователя). Строки — через \n.
 pub fn ocr(img: &RgbaImage) -> Result<String, String> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};

@@ -130,7 +130,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
     0
 }
 
-fn rounded(w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub fn rounded(w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let mut p = PathBuilder::new();
     p.move_to(r, 0.0);
     p.line_to(w - r, 0.0);

@@ -1,4 +1,4 @@
-//! Скриншот с прокруткой: выделили область — сами крутим колёсико, снимаем и склеиваем, пока страница не кончится.
+//! Снимок с прокруткой: выделили область — сами крутим колёсико, снимаем и склеиваем, пока страница не кончится.
 use crate::{flow, layered::Layered, overlay, record_ui, tray};
 use rustshoter::capture::{self, MonitorInfo, Rect};
 use rustshoter::editor::{draw, text_size, Pt, Shape};
@@ -58,8 +58,8 @@ fn finish(r: Result<(image::RgbaImage, bool), String>) {
     let size = format!("{} × {}", img.width(), img.height());
     let note = if lost { "\nДальше страница не сошлась — проверьте низ снимка" } else { "" };
     match output::deliver(&img, &flow::settings(), "") {
-        Ok(Some(p)) => tray::toast_file("Скриншот с прокруткой сохранён", &format!("{size}{note}"), p),
-        Ok(None) => tray::toast("Скриншот с прокруткой скопирован", &format!("{size}{note}")),
+        Ok(Some(p)) => tray::toast_file("Снимок с прокруткой сохранён", &format!("{size}{note}"), p),
+        Ok(None) => tray::toast("Снимок с прокруткой скопирован", &format!("{size}{note}")),
         Err(e) => tray::toast("RustShoter", &format!("Не сохранилось: {e}")),
     }
 }
@@ -67,13 +67,8 @@ fn finish(r: Result<(image::RgbaImage, bool), String>) {
 /// Подпись у области. Если снаружи места нет — внутри, но спрятана от захвата.
 fn label(mon: &MonitorInfo, area: Rect) -> Option<Layered> {
     const TEXT: &str = "Прокручиваю… Esc — закончить";
-    let size = 14.0 * mon.scale;
-    let (w, h) = text_size(TEXT, size);
-    let pad = 10.0 * mon.scale;
-    let (w, h) = ((w + 2.0 * pad) as i32, (h + pad) as i32);
-    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32)?;
-    pm.fill(tiny_skia::Color::from_rgba8(0x20, 0x20, 0x20, 255));
-    draw(&mut pm, &Shape::Text { at: Pt { x: pad, y: pad / 2.0 }, text: TEXT.into(), size, color: 0xFFFFFF });
+    let pm = crate::layered::plate(TEXT, 14.0, mon.scale, [0x202020, 0x202020, 0xFFFFFF])?;
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
     let at = record_ui::panel_pos(area, (w, h), mon.rect);
     let l = Layered::new()?;
     // SAFETY: своё окно

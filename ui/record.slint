@@ -1,25 +1,41 @@
 // Окна записи видео: панель управления (в запись не попадает).
 import { Theme } from "theme.slint";
 import { StudioIcons } from "studio-icons.slint";
-import { Press, FocusRing, Icon, Edge } from "controls.slint";
+import { Press, FocusRing, Edge, Button, Inks } from "controls.slint";
+
+// Подсказку показывает отдельное окошко (record_ui.rs): панель ровно по кнопкам, места под неё нет.
+// Пустой текст — убрать подсказку этой кнопки; второе — середина кнопки по горизонтали.
+export global Tip { callback show(string, length); }
+
+component Hover inherits TouchArea {
+    in property <string> tip;
+    in property <bool> focused;
+    property <bool> on: self.has-hover || focused;
+    function say() { Tip.show(on ? tip : "", self.absolute-position.x + self.width / 2); }
+    changed on => { self.say(); }
+    changed tip => { if self.on { self.say(); } }
+}
 
 component RecButton inherits Rectangle {
     in property <image> icon;
     in property <string> tip;
     in property <bool> checked;
+    // залита красным: следующий щелчок удалит запись
+    in property <bool> danger;
     in property <brush> tint: Theme.text;
     callback clicked();
     width: 36px;
     height: 36px;
     border-radius: Theme.radius-control;
-    background: checked ? Theme.accent : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
-    Image { source: root.icon; width: 20px; height: 20px; colorize: root.checked ? Theme.on-accent : root.tint; }
+    background: danger ? Theme.red : checked ? Theme.accent : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    Image { source: root.icon; width: 20px; height: 20px; colorize: root.checked || root.danger ? Theme.on-accent : root.tint; }
+    @children
     animate background { duration: Theme.quick; }
     accessible-role: button; accessible-label: tip; accessible-checked: checked;
     accessible-action-default => { root.clicked(); }
     key := Press { activate => { root.clicked(); } }
-    FocusRing { show: key.has-focus; }
-    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    FocusRing { show: key.has-focus; filled: root.checked || root.danger; }
+    t := Hover { tip: root.tip; focused: key.has-focus; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // Узкая кнопка-стрелка: раскрыть список или свернуть инструменты.
@@ -28,7 +44,7 @@ component Fold inherits Rectangle {
     in property <string> tip;
     in property <bool> open;
     callback clicked();
-    width: 18px;
+    width: 24px;
     height: 36px;
     border-radius: Theme.radius-control;
     background: open ? Theme.accent.with-alpha(0.15) : ft.has-hover ? Theme.subtle : transparent;
@@ -37,27 +53,42 @@ component Fold inherits Rectangle {
     Text { text: root.glyph; font-family: Theme.icons; font-size: 10px; color: Theme.secondary; }
     fk := Press { activate => { root.clicked(); } }
     FocusRing { show: fk.has-focus; }
-    ft := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ft := Hover { tip: root.tip; focused: fk.has-focus; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-// Уровень звука: полоска растёт, пока источник звучит.
+// Уровень звука: полоска растёт, пока источник звучит. Перегрузка — отдельная отметка в конце, а не только цвет.
 component Level inherits Rectangle {
     in property <float> value;
     in property <string> label;
-    accessible-role: progress-indicator; accessible-label: label; accessible-value: round(value * 100) + "%";
-    background: Theme.line;
-    border-radius: 2px;
-    clip: true;
-    Rectangle { x: 0; width: parent.width * clamp(root.value, 0, 1); border-radius: 2px; background: root.value > 0.95 ? Theme.red : Theme.accent; }
+    property <bool> over: value > 0.95;
+    accessible-role: progress-indicator; accessible-label: label; accessible-value: over ? "слишком громко" : round(value * 100) + "%";
+    Rectangle {
+        x: 0; width: parent.width - 5px; border-radius: 2px; background: Theme.line; clip: true;
+        Rectangle { x: 0; width: parent.width * clamp(root.value, 0, 1); background: Theme.accent; }
+    }
+    Rectangle { x: parent.width - 3px; width: 3px; border-radius: 1px; background: root.over ? Theme.red : Theme.line; }
 }
 
-component Meter inherits HorizontalLayout {
+component Meter inherits Rectangle {
     in property <image> icon;
     in property <float> value;
     in property <string> label;
-    spacing: 4px;
-    Icon { source: root.icon; tint: Theme.secondary; }
-    VerticalLayout { alignment: center; Level { width: 36px; height: 4px; value: root.value; label: root.label; } }
+    width: 58px; height: 36px;
+    Image { x: 0; width: 18px; height: 18px; source: root.icon; colorize: Theme.secondary; }
+    Level { x: 22px; width: 36px; height: 4px; value: root.value; label: root.label; }
+    Hover { tip: root.label; }
+}
+
+// Источник, который в запись не попадёт: перечёркнутый значок.
+component Off inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    in property <string> text;
+    width: text != "" ? 84px : 26px; height: 36px;
+    accessible-role: AccessibleRole.text; accessible-label: tip;
+    Image { x: 4px; width: 18px; height: 18px; source: root.icon; colorize: Theme.secondary; }
+    Text { x: 27px; text: root.text; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption; }
+    Hover { tip: root.tip; }
 }
 
 // Строка списка источников звука: заголовок группы или устройство.
@@ -72,14 +103,15 @@ component SourceItem inherits Rectangle {
     accessible-role: radio-button; accessible-label: item.text;
     accessible-checkable: !item.head; accessible-checked: item.on;
     accessible-action-default => { if !root.item.head { root.clicked(); } }
-    if item.on: Rectangle { x: 4px; width: 3px; height: 14px; border-radius: 1.5px; background: Theme.accent; }
+    if item.on: Text { x: 6px; text: "\u{E73E}"; font-family: Theme.icons; font-size: 12px; color: Theme.accent; }
     Text {
-        x: 14px; width: parent.width - 22px; height: 100%;
+        x: root.item.head ? 6px : 26px; width: parent.width - self.x - 8px; height: 100%;
         text: root.item.text; overflow: elide; vertical-alignment: center;
         font-family: Theme.font; font-size: root.item.head ? 12px : 13px;
         color: root.item.head ? Theme.secondary : Theme.text;
     }
-    if !item.head: key := Press { activate => { root.clicked(); } }
+    key := Press { enabled: !root.item.head; activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
     st := TouchArea { enabled: !root.item.head; mouse-cursor: root.item.head ? default : pointer; clicked => { root.clicked(); } }
 }
 
@@ -95,11 +127,12 @@ export component RecordPanel inherits Window {
     // Слагаемое — ширина кнопки и 3px промежутка, 17px — поля без последнего промежутка.
     private property <bool> tools: drawing || draw-only;
     private property <length> timer-w: time.character-count > 5 ? 86px : 68px;
-    private property <length> tools-w: 6 * 39px + 33px + 37px;
+    private property <length> tools-w: 7 * 39px + 33px + 37px;
+    private property <length> off-w: has-mic && has-sys ? 0px : has-mic || has-sys ? 29px : 87px;
     out property <length> need-w: max(message != "" ? 360px : sources.length > 0 ? 320px : 0px, 17px + (draw-only ? 15px + tools-w + 39px
-        : timer-w + 3px + 2 * 39px + (can-switch ? 21px : 0px)
-            + (started ? (has-mic ? 39px : 0px) + (drawing ? tools-w + 21px : 39px) + 12px + 39px : (has-mic ? 61px : 0px) + (has-sys ? 61px : 0px))));
-    out property <length> need-h: 56px + (message != "" ? 40px : 0px) + (sources.length > 0 ? sources.length * 28px + 4px : 0px);
+        : timer-w + 3px + off-w + (can-switch ? 27px : 0px)
+            + (started ? 2 * 39px + (has-mic ? 39px : 0px) + (drawing ? tools-w + 27px : 39px) + 12px + 39px : 81px + 39px + (has-mic ? 61px : 0px) + (has-sys ? 61px : 0px))));
+    out property <length> need-h: 56px + (message != "" ? measure.preferred-height + 4px : 0px) + (sources.length > 0 ? sources.length * 28px + 4px : 0px);
     // то же по самой вёрстке: сверяет тест panel_width_fits_buttons
     out property <length> laid-w: strip.preferred-width + 20px;
     // false — область выбрана, ждём «Старт»
@@ -114,11 +147,19 @@ export component RecordPanel inherits Window {
     in property <bool> drawing;
     // рисование на экране без записи: только инструменты и крестик
     in property <bool> draw-only;
+    // крестик нажали во время записи: удалит её только второй щелчок
+    in property <bool> sure;
+    // сочетания из настроек — в подсказках; "" — не назначено
+    in property <string> key-record;
+    in property <string> key-pause;
+    in property <string> key-draw;
+    pure function with-key(name: string, key: string) -> string { key == "" ? name : name + " (" + key + ")" }
     // рисование: номер инструмента как в редакторе, цвет, секунд до исчезновения (0 — не исчезает)
     in-out property <int> draw-tool: 2;
     in-out property <color> draw-ink;
     in-out property <int> draw-fade: 3;
     callback draw-changed();
+    callback undo-draw();
     private property <int> ink-index: -1;
     private property <[color]> inks: [#e5483b, #facc15, #22c55e, #3b82f6, #ffffff, #000000];
     in property <string> time: "00:00";
@@ -136,8 +177,18 @@ export component RecordPanel inherits Window {
     callback pick-source(int);
     // окно тянут за пустое место: сдвиг в логических px
     callback drag(length, length);
+    forward-focus: keys;
 
     Rectangle { background: Theme.card; border-radius: Theme.radius; }
+    // мерка: высота сообщения при ширине панели
+    measure := Text { visible: false; width: root.need-w - 20px; text: root.message; font-family: Theme.font; font-size: Theme.caption; wrap: word-wrap; }
+    keys := FocusScope {
+        key-pressed(ev) => {
+            if root.started || root.draw-only { return reject; }
+            if ev.text == Key.Return { root.begin(); return accept; }
+            if ev.text == Key.Escape { root.cancel(); return accept; }
+            reject
+        }
     VerticalLayout {
         padding: 10px;
         spacing: 4px;
@@ -161,8 +212,8 @@ export component RecordPanel inherits Window {
                 }
                 // во время записи уровни — тонкими полосками под временем
                 property <length> level-w: root.has-mic && root.has-sys ? (self.width - 20px) / 2 : self.width - 16px;
-                if root.started && root.has-mic: Level { x: 8px; y: 29px; width: parent.level-w; height: 3px; value: root.muted ? 0 : root.mic-level; label: "Уровень микрофона"; }
-                if root.started && root.has-sys: Level { x: parent.width - 8px - self.width; y: 29px; width: parent.level-w; height: 3px; value: root.sys-level; label: "Уровень системного звука"; }
+                if root.started && root.has-mic: Level { x: 8px; y: 29px; width: parent.level-w; height: 3px; value: root.muted ? 0 : root.mic-level; label: "Громкость микрофона"; }
+                if root.started && root.has-sys: Level { x: parent.width - 8px - self.width; y: 29px; width: parent.level-w; height: 3px; value: root.sys-level; label: "Громкость звука компьютера"; }
                 dt := TouchArea {
                     mouse-cursor: move;
                     moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
@@ -176,19 +227,22 @@ export component RecordPanel inherits Window {
                     moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
                 }
             }
-            if !root.started && !root.draw-only: RecButton { icon: StudioIcons.record; tint: Theme.red; tip: "Старт"; clicked => { root.begin(); } }
-            if !root.started && !root.draw-only: RecButton { icon: StudioIcons.close; tip: "Отмена"; clicked => { root.cancel(); } }
-            if !root.started && !root.draw-only && root.has-mic: Meter { icon: StudioIcons.mic; value: root.mic-level; label: "Уровень микрофона"; }
-            if !root.started && !root.draw-only && root.has-sys: Meter { icon: StudioIcons.volume; value: root.sys-level; label: "Уровень системного звука"; }
-            if root.started: RecButton { icon: StudioIcons.stop; tint: Theme.red; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
-            if root.started: RecButton { icon: root.paused ? StudioIcons.play : StudioIcons.pause; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
-            if root.started && root.has-mic: RecButton { icon: root.muted ? StudioIcons.mic-off : StudioIcons.mic; checked: root.muted; tip: "Микрофон"; clicked => { root.toggle-mute(); } }
+            if !root.started && !root.draw-only: Button { text: "Старт"; primary: true; width: 78px; height: 36px; clicked => { root.begin(); } }
+            if !root.started && !root.draw-only: RecButton { icon: StudioIcons.close; tip: "Отмена (Esc)"; clicked => { root.cancel(); } }
+            if !root.started && !root.draw-only && root.has-mic: Meter { icon: StudioIcons.mic; value: root.mic-level; label: "Громкость микрофона"; }
+            if !root.started && !root.draw-only && root.has-sys: Meter { icon: StudioIcons.volume; value: root.sys-level; label: "Громкость звука компьютера"; }
+            if root.started: RecButton { icon: StudioIcons.stop; tint: Theme.red; tip: root.with-key("Остановить и сохранить", root.key-record); clicked => { root.stop(); } }
+            if root.started: RecButton { icon: root.paused ? StudioIcons.play : StudioIcons.pause; tip: root.with-key(root.paused ? "Продолжить" : "Пауза", root.key-pause); clicked => { root.toggle-pause(); } }
+            if root.started && root.has-mic: RecButton { icon: root.muted ? StudioIcons.mic-off : StudioIcons.mic; checked: root.muted; tip: root.muted ? "Включить микрофон" : "Выключить микрофон"; clicked => { root.toggle-mute(); } }
+            if !root.draw-only && !root.has-mic && root.has-sys: Off { icon: StudioIcons.mic-off; tip: "Микрофон не записывается"; }
+            if !root.draw-only && root.has-mic && !root.has-sys: Off { icon: StudioIcons.volume-off; tip: "Звук компьютера не записывается"; }
+            if !root.draw-only && !root.has-mic && !root.has-sys: Off { icon: StudioIcons.volume-off; text: "Без звука"; tip: "Микрофон и звук компьютера не записываются"; }
             if root.can-switch && !root.draw-only: Fold {
                 glyph: root.sources.length > 0 ? "\u{E70E}" : "\u{E70D}"; open: root.sources.length > 0;
                 tip: "Выбрать микрофон и звук компьютера"; clicked => { root.toggle-sources(); }
             }
             // инструменты раскрываются на месте кнопки «Рисовать», стрелка за ними сворачивает их обратно
-            if root.started && !root.drawing: RecButton { icon: StudioIcons.pen; tip: "Рисовать (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
+            if root.started && !root.drawing: RecButton { icon: StudioIcons.pen; tip: root.with-key("Рисовать", root.key-draw); clicked => { root.toggle-draw(); } }
             for d in root.tools ? [
                 { id: 2, icon: StudioIcons.pen, tip: "Карандаш" },
                 { id: 0, icon: StudioIcons.arrow, tip: "Стрелка" },
@@ -197,46 +251,43 @@ export component RecordPanel inherits Window {
                 { id: 5, icon: StudioIcons.ellipse, tip: "Овал" },
                 { id: 6, icon: StudioIcons.text, tip: "Текст" },
             ] : []: RecButton { icon: d.icon; tip: d.tip; checked: root.draw-tool == d.id; clicked => { root.draw-tool = d.id; root.draw-changed(); } }
-            if root.tools: Rectangle {
-                width: 30px; height: 36px; border-radius: Theme.radius-control;
-                background: it.has-hover ? Theme.subtle : transparent;
-                accessible-role: button; accessible-label: "Следующий цвет"; accessible-action-default => { it.clicked(); }
+            if root.tools: RecButton { icon: StudioIcons.undo; tip: "Убрать последний рисунок"; clicked => { root.undo-draw(); } }
+            if root.tools: RecButton {
+                width: 30px; tip: "Цвет: " + Inks.name(root.draw-ink) + ". Щелчок меняет";
                 Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.draw-ink; border-width: Theme.hair; border-color: Theme.line; }
-                it := TouchArea { mouse-cursor: pointer; clicked => {
+                clicked => {
                     root.ink-index = mod(root.ink-index + 1, root.inks.length);
                     if root.inks[root.ink-index] == root.draw-ink { root.ink-index = mod(root.ink-index + 1, root.inks.length); }
                     root.draw-ink = root.inks[root.ink-index];
                     root.draw-changed();
-                } }
+                }
             }
             // через сколько рисунок исчезнет: 3 → 5 → 10 → не исчезает
-            if root.tools: Rectangle {
-                width: 34px; height: 36px; border-radius: Theme.radius-control;
-                background: ft.has-hover ? Theme.subtle : transparent;
-                accessible-role: button; accessible-label: root.draw-fade == 0 ? "Рисунок не исчезает" : "Рисунок исчезает через " + root.draw-fade + " с";
-                accessible-action-default => { ft.clicked(); }
-                Text { text: root.draw-fade == 0 ? "∞" : root.draw-fade + " с"; color: Theme.text; font-family: Theme.font; font-size: Theme.body; horizontal-alignment: center; vertical-alignment: center; }
-                ft := TouchArea { mouse-cursor: pointer; clicked => {
+            if root.tools: RecButton {
+                width: 34px; tip: root.draw-fade == 0 ? "Рисунок не исчезает" : "Рисунок исчезнет через " + root.draw-fade + " с";
+                Text { text: root.draw-fade == 0 ? "∞" : root.draw-fade + " с"; color: Theme.text; font-family: Theme.font; font-size: Theme.body; }
+                clicked => {
                     root.draw-fade = root.draw-fade == 3 ? 5 : root.draw-fade == 5 ? 10 : root.draw-fade == 10 ? 0 : 3;
                     root.draw-changed();
-                } }
+                }
             }
-            if root.drawing: Fold { glyph: "\u{E76B}"; tip: "Закончить рисование (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
+            if root.drawing: Fold { glyph: "\u{E76B}"; tip: "Закончить рисование (Esc)"; clicked => { root.toggle-draw(); } }
             if root.started: Rectangle {
                 width: 9px;
                 Rectangle { width: 1px; height: 20px; background: Theme.line; }
             }
             // крестик — в самом конце, далеко от «Стопа»: не промахнуться одним в другой
-            if root.started: RecButton { icon: StudioIcons.close; tip: "Отменить запись — ничего не сохранять"; clicked => { root.cancel(); } }
-            if root.draw-only: RecButton { icon: StudioIcons.close; tip: "Закончить рисование"; clicked => { root.cancel(); } }
+            if root.started: RecButton { icon: StudioIcons.close; danger: root.sure; tip: root.sure ? "Запись удалится. Нажмите ещё раз" : "Отменить запись без сохранения"; clicked => { root.cancel(); } }
+            if root.draw-only: RecButton { icon: StudioIcons.close; tip: "Закончить рисование (Esc)"; clicked => { root.cancel(); } }
         }
         if root.sources.length > 0: VerticalLayout {
             for r[i] in root.sources: SourceItem { item: r; clicked => { root.pick-source(i); } }
         }
         if root.message != "": Text {
             text: root.message; color: Theme.text; font-family: Theme.font; font-size: Theme.caption;
-            wrap: word-wrap; width: 340px;
+            wrap: word-wrap; width: root.need-w - 20px;
         }
+    }
     }
     Edge {}
 }

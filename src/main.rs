@@ -76,8 +76,9 @@ fn main() {
     // хоткеи приходят из своего потока — в цикл событий UI; регистрирует их setup ниже
     rustshoter::hotkeys::start(|a| { let _ = slint::invoke_from_event_loop(move || flow::on_action(a)); });
     let show_settings = settings_ui::setup(&settings);
-    if first_run && rustshoter::winsys::snipping_prtscr_enabled() {
-        // PrtScr забирают «Ножницы» — сразу показать плашку над режимами снимка
+    if first_run {
+        // показать, что программа живёт в трее и какая клавиша снимает; PrtScr у «Ножниц» — там же плашка
+        settings.global::<Cfg>().set_first_run(true);
         settings.set_page(0);
         show_settings();
         flow::update(|_| {});

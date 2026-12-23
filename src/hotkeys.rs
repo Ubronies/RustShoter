@@ -15,7 +15,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub struct Combo { pub mods: u32, pub vk: u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Region, Window, Monitor, Desktop, Record, Pause, Draw, Scroll }
+pub enum Action {
+    Region, Window, Monitor, Desktop, Record, Pause, Draw, Scroll,
+    /// Esc, пока рисуют на экране (см. `catch_esc`)
+    Esc,
+}
 
 const MODS: &[(u32, &str)] = &[(MOD_CONTROL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")];
 
@@ -270,6 +274,19 @@ fn unregister_here() {
 }
 
 pub fn unregister_all() { on_worker(unregister_here); }
+
+/// Пока на экране рисуют, Esc — наш: ввод остаётся у чужого окна (показ слайдов), и закрыться по этому Esc оно не должно.
+pub fn catch_esc(on: bool) {
+    if WORKER.get().is_none() { return; } // в тестах потока нет
+    on_worker(move || {
+        COMBOS.with(|c| {
+            let mut c = c.borrow_mut();
+            c.retain(|(_, a)| *a != Action::Esc);
+            if on { c.push((Combo { mods: 0, vk: VK_ESCAPE as u32 }, Action::Esc)); }
+        });
+        rehook_keyboard();
+    });
+}
 
 /// ЛКМ+ПКМ одновременно: без модификаторов — скриншот области, с Ctrl+Shift — запись видео.
 pub fn set_mouse_both(screenshot: bool, video: bool) {

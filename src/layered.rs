@@ -8,6 +8,39 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub struct Layered(HWND);
 
+/// Плашка с надписью: подсказки панели записи, «Прокручиваю…». `size` — кегль и `k` — масштаб монитора,
+/// цвета — фон, рамка, текст.
+pub fn plate(text: &str, size: f32, k: f32, [back, line, ink]: [u32; 3]) -> Option<Pixmap> {
+    use rustshoter::editor::{draw, text_size, Pt, Shape};
+    use tiny_skia::*;
+    let pad = 8.0 * k;
+    let (tw, th) = text_size(text, size * k);
+    let (w, h) = ((tw + 2.0 * pad).ceil(), (th + pad).ceil());
+    let mut pm = Pixmap::new(w as u32, h as u32)?;
+    let paint = |c: u32| { let mut p = Paint { anti_alias: true, ..Default::default() }; p.set_color_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255); p };
+    let box_ = crate::camera_ui::rounded(w - 1.0, h - 1.0, 5.0 * k)?;
+    let at = Transform::from_translate(0.5, 0.5);
+    pm.fill_path(&box_, &paint(back), FillRule::Winding, at, None);
+    pm.stroke_path(&box_, &paint(line), &Stroke::default(), at, None);
+    draw(&mut pm, &Shape::Text { at: Pt { x: pad, y: pad / 2.0 }, text: text.into(), size: size * k, color: ink });
+    Some(pm)
+}
+
+thread_local! { static FLASH: std::cell::RefCell<Option<Layered>> = const { std::cell::RefCell::new(None) }; }
+
+/// Короткое подтверждение у середины области, без уведомления Windows. Следующему снимку не мешает: от захвата спрятано.
+pub fn flash(text: &str, k: f32, (cx, cy): (i32, i32)) {
+    let Some(pm) = plate(text, 14.0, k, [0x26282b, 0x3d4045, 0xf0f1f2]) else { return };
+    let Some(l) = Layered::new() else { return };
+    // SAFETY: своё окно
+    unsafe { SetWindowDisplayAffinity(l.hwnd(), WDA_EXCLUDEFROMCAPTURE) };
+    l.show(cx - pm.width() as i32 / 2, cy - pm.height() as i32 / 2, &pm);
+    let me = l.hwnd();
+    FLASH.with(|f| *f.borrow_mut() = Some(l));
+    // за это время могла появиться следующая плашка — чужую не трогаем
+    slint::Timer::single_shot(std::time::Duration::from_millis(1200), move || FLASH.with(|f| { f.borrow_mut().take_if(|l| l.hwnd() == me); }));
+}
+
 type WndProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 impl Layered {

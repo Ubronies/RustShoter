@@ -14,9 +14,23 @@ export component Press inherits FocusScope {
 
 export component FocusRing inherits Rectangle {
     in property <bool> show;
+    // кнопка залита цветом: кольцо внутри и цвета текста, иначе его не видно
+    in property <bool> filled;
     border-radius: Theme.radius-control;
-    border-width: show ? 2px : 0px;
+    border-width: show && !filled ? 2px : 0px;
     border-color: Theme.accent;
+    if show && filled: Rectangle {
+        x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+        border-radius: parent.border-radius - 2px; border-width: 2px; border-color: Theme.on-accent;
+    }
+}
+
+// Имена готовых цветов — для подсказок и экранного диктора.
+export global Inks {
+    public pure function name(c: color) -> string {
+        c == #e5483b ? "красный" : c == #f59e0b ? "оранжевый" : c == #facc15 ? "жёлтый" : c == #22c55e ? "зелёный"
+            : c == #3b82f6 ? "синий" : c == #a855f7 ? "фиолетовый" : c == #000000 ? "чёрный" : c == #ffffff ? "белый" : "свой"
+    }
 }
 
 export component Label inherits Text {
@@ -157,6 +171,7 @@ export component Button inherits Rectangle {
     in property <bool> primary;
     in property <bool> enabled: true;
     callback clicked;
+    public function grab() { key.focus(); }
     height: 29px;
     min-width: bt.preferred-width + 26px;
     horizontal-stretch: 0;
@@ -182,7 +197,7 @@ export component Button inherits Rectangle {
     }
     area := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
     key := Press { enabled: root.enabled; activate => { root.clicked(); } }
-    FocusRing { show: key.has-focus; }
+    FocusRing { show: key.has-focus; filled: root.primary; }
 }
 
 export component Link inherits Rectangle {
@@ -261,6 +276,7 @@ export component ComboBox inherits Rectangle {
     in property <string> other: "—";
     in property <string> label;
     callback chosen(int);
+    public function grab() { key.focus(); }
     height: 29px;
     // по тексту выбранного пункта, но не шире 280 px (длинные имена устройств)
     preferred-width: min(280px, cur.preferred-width + 46px);
@@ -309,24 +325,49 @@ export component ComboBox inherits Rectangle {
     popup := PopupWindow {
         x: root.width - self.width;
         y: root.height + 3px;
-        width: max(root.width, min(420px, widest.preferred-width + 30px));
+        width: max(root.width, min(420px, widest.preferred-width + 48px));
         Rectangle { background: Theme.card; border-radius: Theme.radius-control; border-width: Theme.hair; border-color: Theme.line; }
+        keys := FocusScope {
+            width: 0px; height: 0px;
+            focus-on-click: false;
+            // подсвеченный пункт: общий для мыши и стрелок
+            property <int> at;
+            init => { self.at = max(0, root.selected); self.focus(); }
+            key-pressed(ev) => {
+                if ev.text == Key.DownArrow { self.at = min(self.at + 1, root.options.length - 1); return accept; }
+                if ev.text == Key.UpArrow { self.at = max(self.at - 1, 0); return accept; }
+                if ev.text == Key.Home { self.at = 0; return accept; }
+                if ev.text == Key.End { self.at = root.options.length - 1; return accept; }
+                if ev.text == Key.Return || ev.text == Key.Space {
+                    if self.at != root.selected { root.chosen(self.at); }
+                    popup.close();
+                    return accept;
+                }
+                if ev.text == Key.Escape || ev.text == Key.Tab || ev.text == Key.Backtab { popup.close(); }
+                accept
+            }
+        }
         VerticalLayout {
             padding: 4px;
             for option[i] in root.options: Rectangle {
                 height: 30px;
                 border-radius: 4px;
-                background: item.has-hover ? Theme.subtle : transparent;
+                background: keys.at == i ? Theme.subtle : transparent;
+                accessible-role: list-item;
+                accessible-label: option;
+                accessible-item-selected: i == root.selected;
+                accessible-action-default => { if i != root.selected { root.chosen(i); } popup.close(); }
+                if i == root.selected: Text { x: 8px; text: "\u{E73E}"; font-family: Theme.icons; font-size: 12px; color: Theme.accent; }
                 Text {
-                    x: 9px;
-                    width: parent.width - 14px;
+                    x: 28px;
+                    width: parent.width - 34px;
                     text: option;
                     color: i == root.selected ? Theme.accent : Theme.text;
                     font-family: Theme.font;
                     font-size: Theme.small;
                     overflow: elide;
                 }
-                item := TouchArea { mouse-cursor: pointer; clicked => { if i != root.selected { root.chosen(i); } } }
+                TouchArea { mouse-cursor: pointer; changed has-hover => { if self.has-hover { keys.at = i; } } clicked => { if i != root.selected { root.chosen(i); } } }
             }
         }
     }
@@ -336,12 +377,18 @@ export component ComboBox inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> text <=> ti.text;
     callback edited(string);
-    public function start() { ti.focus(); }
+    callback accepted();
+    // место курсора в байтах
+    out property <int> caret: ti.cursor-position-byte-offset;
+    public function start() { ti.focus(); ti.set-selection-offsets(10000, 10000); }
+    public function put(t: string, at: int) { ti.text = t; ti.focus(); ti.set-selection-offsets(at, at); root.edited(t); }
     height: 34px;
     border-radius: Theme.radius-control;
     border-width: Theme.hair;
     border-color: ti.has-focus ? Theme.accent : Theme.line;
     background: Theme.control;
+    // поля вокруг строки; по самой строке курсор ставит она
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { ti.focus(); } }
     ti := TextInput {
         x: 10px;
         width: parent.width - 20px;
@@ -352,6 +399,7 @@ export component Field inherits Rectangle {
         font-size: Theme.body;
         vertical-alignment: center;
         edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
         key-pressed(e) => {
             if !e.modifiers.control { return reject; }
             if e.text == "ф" || e.text == "Ф" { self.select-all(); return accept; }
@@ -361,27 +409,28 @@ export component Field inherits Rectangle {
             reject
         }
     }
-    TouchArea { mouse-cursor: MouseCursor.text; clicked => { ti.focus(); } }
 }
 
-// Предупреждение с кнопкой.
+// Предупреждение или спокойное пояснение (calm), с кнопкой или без.
 export component InfoBar inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <string> action;
+    in property <bool> calm;
     callback acted;
+    property <color> ink: calm ? Theme.accent : Theme.orange;
     height: 52px;
     border-radius: Theme.radius-control;
-    background: Theme.orange.with-alpha(0.1);
+    background: ink.with-alpha(0.1);
     border-width: Theme.hair;
-    border-color: Theme.orange.with-alpha(0.4);
+    border-color: ink.with-alpha(0.4);
     accessible-role: text;
     accessible-label: title + ". " + detail;
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 12px;
         spacing: 12px;
-        Text { text: "\u{E7BA}"; color: Theme.orange; font-family: Theme.icons; font-size: 16px; vertical-alignment: center; }
+        Text { text: root.calm ? "\u{E946}" : "\u{E7BA}"; color: root.ink; font-family: Theme.icons; font-size: 16px; vertical-alignment: center; }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;

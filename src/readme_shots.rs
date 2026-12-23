@@ -52,6 +52,8 @@ fn editor(scene: &RgbaImage) -> RgbaImage {
     o.set_preview(picture(&marked(scene)));
     o.set_preview_at(SEL);
     o.set_sel(SEL);
+    o.set_home(PxRect { x: 0, y: 0, w: scene.width() as i32, h: scene.height() as i32 });
+    o.set_can_undo(true);
     o.set_has_sel(true);
     o.set_done(true);
     o.set_editing(true);

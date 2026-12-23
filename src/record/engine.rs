@@ -36,6 +36,13 @@ fn outcome(fin: Result<(), String>, error: Option<String>, got_frames: bool) -> 
     Ok(error)
 }
 
+/// Человеку — что случилось словами, ответ Windows — в журнал.
+fn plain<E: std::fmt::Display>(what: &'static str) -> impl Fn(E) -> String {
+    move |e| { crate::log::line(&format!("запись: {what}: {e}")); what.to_string() }
+}
+const ENCODER: &str = "кодировщик Windows остановился. Начните запись заново";
+const FRAME: &str = "Windows не отдала кадр экрана. Начните запись заново";
+
 /// Общее для потока кадров и потока звука.
 struct Inner {
     enc: Option<VideoEncoder>,
@@ -105,19 +112,19 @@ impl Grabber {
         let out = self.job.out;
         let now = (frame.width(), frame.height());
         if *self.screen.get_or_insert(now) != now { return Err("изменилось разрешение экрана".into()); }
-        let mut b = frame.buffer_crop(x, y, x + w, y + h).map_err(|e| e.to_string())?;
+        let mut b = frame.buffer_crop(x, y, x + w, y + h).map_err(plain(FRAME))?;
         let pitch = b.row_pitch() as usize;
         let raw = b.as_raw_buffer();
         let row = out.0 as usize * 4;
         let mut flipped = vec![0u8; row * out.1 as usize];
         if (w, h) != out {
-            let src = fr::images::ImageRef::new(pitch as u32 / 4, h, raw, fr::PixelType::U8x4).map_err(|e| e.to_string())?;
-            let mut dst = fr::images::Image::from_slice_u8(out.0, out.1, &mut self.tmp, fr::PixelType::U8x4).map_err(|e| e.to_string())?;
+            let src = fr::images::ImageRef::new(pitch as u32 / 4, h, raw, fr::PixelType::U8x4).map_err(plain(FRAME))?;
+            let mut dst = fr::images::Image::from_slice_u8(out.0, out.1, &mut self.tmp, fr::PixelType::U8x4).map_err(plain(FRAME))?;
             let o = fr::ResizeOptions::new()
                 .resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Bilinear))
                 .use_alpha(false)
                 .crop(0.0, 0.0, w as f64, h as f64);
-            self.rs.resize(&src, &mut dst, &o).map_err(|e| e.to_string())?;
+            self.rs.resize(&src, &mut dst, &o).map_err(plain(FRAME))?;
             for (d, s) in flipped.chunks_exact_mut(row).zip(self.tmp.chunks_exact(row).rev()) { d.copy_from_slice(s); }
         } else {
             for (d, s) in flipped.chunks_exact_mut(row).zip(raw.chunks_exact(pitch).rev()) { d.copy_from_slice(&s[..row]); }
@@ -152,7 +159,7 @@ impl GraphicsCaptureApiHandler for Grabber {
             Ok(f) => {
                 let r = i.enc.as_mut().map(|e| e.send_frame_buffer(&f, ts));
                 match r {
-                    Some(Err(e)) => i.fail(e),
+                    Some(Err(e)) => i.fail(plain(ENCODER)(e)),
                     _ => i.last = Some((ts, f)),
                 }
             }
@@ -204,7 +211,9 @@ impl Recording {
         .map_err(|e| {
             // пустой файл кодировщик создаёт до первой своей ошибки
             let _ = std::fs::remove_file(&path);
-            format!("Windows не смогла записать область {}×{}: {e}", out.0, out.1)
+            crate::log::line(&format!("запись: кодировщик не принял {}×{} {fps} к/с: {e}", out.0, out.1));
+            let hint = if out.0.min(out.1) < 64 { "Выделите область побольше" } else { "Выберите в настройках видео качество 1080p или 720p" };
+            format!("Windows не умеет записывать видео {}×{}. {hint}", out.0, out.1)
         })?;
         let inner = Arc::new(Mutex::new(Inner {
             enc: Some(enc), clock: Clock::new(0), t0: Instant::now(), last: None,
@@ -245,7 +254,7 @@ impl Recording {
                 let enc = inner.lock().unwrap().enc.take();
                 if let Some(enc) = enc { let _ = enc.finish(); }
                 let _ = std::fs::remove_file(&path);
-                Err(format!("захват экрана: {e}"))
+                Err(plain("Windows не дала снимать экран. Попробуйте ещё раз, не поможет — перезапустите RustShoter")(e))
             }
         }
     }
@@ -300,7 +309,7 @@ impl Recording {
             Some(mut enc) => {
                 // последний кадр ещё раз — длина видео равна длине записи
                 if let Some((t, f)) = &i.last && *t < end { let _ = enc.send_frame_buffer(f, end); }
-                let fin = enc.finish().map_err(|e| e.to_string());
+                let fin = enc.finish().map_err(plain("Windows не дописала файл. Проверьте место на диске"));
                 let written = std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0);
                 outcome(fin, i.error.take(), i.last.is_some() && written)
             }
@@ -318,12 +327,18 @@ impl Drop for Recording {
     }
 }
 
+/// Устройство не открылось: что именно молчит и что с этим делать.
+fn silent(what: &str, e: &str) -> String {
+    crate::log::line(&format!("запись: {what}: {e}"));
+    format!("{what} не записывается: устройство не открылось. Выберите другое по стрелке справа от микрофона")
+}
+
 /// Поток звука: раз в 10 мс забирает накопленное у источников и отдаёт кодировщику ровно столько, сколько должны часы.
 fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Option<String>, tx: std::sync::mpsc::Sender<Vec<String>>) {
     let mut warn = Vec::new();
     let (mut m, mut s) = (audio::Slot::new(mic, false), audio::Slot::new(sys, true));
-    for (slot, what) in [(&mut m, "Микрофон"), (&mut s, "Системный звук")] {
-        if let Err(e) = slot.poll() { warn.push(format!("{what}: {e}")); }
+    for (slot, what) in [(&mut m, "Микрофон"), (&mut s, "Звук компьютера")] {
+        if let Err(e) = slot.poll() { warn.push(silent(what, &e)); }
     }
     let _ = tx.send(warn);
     let (mut qm, mut qs) = (VecDeque::new(), VecDeque::new());
@@ -334,7 +349,7 @@ fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Op
         if let Some((mic, sys)) = switched { m.set(mic); s.set(sys); }
         // не открылось — попробует ещё раз через полсекунды; пока на его месте тишина
         for (r, what) in [(m.poll(), "Микрофон"), (s.poll(), "Звук компьютера")] {
-            if let Err(e) = r && asked { inner.lock().unwrap().source_error = Some(format!("{what}: {e}")); }
+            if let Err(e) = r && asked { inner.lock().unwrap().source_error = Some(silent(what, &e)); }
         }
         m.read(&mut qm);
         s.read(&mut qs);
@@ -354,7 +369,7 @@ fn audio_loop(inner: Shared, stop: Arc<AtomicBool>, mic: Option<String>, sys: Op
         let pcm: Vec<u8> = mix::mix(Some(&a), Some(&b), i.mic_muted, n).iter().flat_map(|v| v.to_le_bytes()).collect();
         i.audio_sent += n as u64;
         let r = i.enc.as_mut().map(|e| e.send_audio_buffer(&pcm, 0));
-        if let Some(Err(e)) = r { i.fail(e); }
+        if let Some(Err(e)) = r { i.fail(plain(ENCODER)(e)); }
     }
 }
 

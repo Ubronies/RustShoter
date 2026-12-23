@@ -3,7 +3,7 @@
 // Все координаты — в пикселях кадра (физических); в логические переводим через 1phx.
 import { Theme } from "theme.slint";
 import { StudioIcons } from "studio-icons.slint";
-import { Press, FocusRing, Slider } from "controls.slint";
+import { Press, FocusRing, Slider, Inks } from "controls.slint";
 
 export struct PxRect { x: int, y: int, w: int, h: int }
 
@@ -57,24 +57,31 @@ component IconButton inherits Rectangle {
     in property <string> tip;
     in property <bool> checked;
     in property <bool> primary;
-    // подсказка снизу (верхняя панель) или слева (боковая)
+    in property <bool> enabled: true;
+    // подсказка снизу, у нижнего края экрана — сверху (tip-up); у боковой панели — слева или справа
     in property <bool> tip-left;
     in property <bool> tip-right;
+    in property <bool> tip-up;
+    // левый и правый край экрана: подсказка из-за них не выходит
+    in property <length> lo: 0;
+    in property <length> hi: 100000px;
     callback clicked();
     width: 34px;
     height: 34px;
     border-radius: Theme.radius-control;
-    background: primary || checked ? (t.has-hover ? Theme.accent-hover : Theme.accent) : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    background: primary || checked ? (t.has-hover ? Theme.accent-hover : Theme.accent) : !enabled ? transparent : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
     animate background { duration: Theme.quick; }
-    accessible-role: button; accessible-label: tip; accessible-checked: checked;
-    accessible-action-default => { root.clicked(); }
-    Image { width: 20px; height: 20px; source: icon; colorize: root.primary || checked ? Theme.on-accent : Theme.text; }
-    key := Press { activate => { root.clicked(); } }
-    FocusRing { show: key.has-focus; }
-    t := TouchArea { clicked => { root.clicked(); } }
-    if t.has-hover && tip != "": Rectangle {
-        x: tip-left ? -self.width - 6px : tip-right ? parent.width + 6px : (parent.width - self.width) / 2;
-        y: tip-left || tip-right ? (parent.height - self.height) / 2 : parent.height + 6px;
+    accessible-role: button; accessible-label: tip; accessible-checked: checked; accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Image { width: 20px; height: 20px; source: icon; colorize: root.primary || checked ? Theme.on-accent : Theme.text; opacity: root.enabled ? 1 : 0.4; }
+    @children
+    key := Press { enabled: root.enabled; activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; filled: root.primary || root.checked; }
+    t := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
+    if (t.has-hover || key.has-focus) && tip != "": Rectangle {
+        x: tip-left ? -self.width - 6px : tip-right ? parent.width + 6px
+            : max(root.lo + 4px - root.absolute-position.x, min((parent.width - self.width) / 2, root.hi - 4px - self.width - root.absolute-position.x));
+        y: tip-left || tip-right ? (parent.height - self.height) / 2 : tip-up ? -self.height - 6px : parent.height + 6px;
         width: tl.preferred-width + 12px;
         height: 24px;
         border-radius: Theme.radius-control;
@@ -125,7 +132,14 @@ export component Overlay inherits Window {
     // какой номер поставит следующий клик инструментом «Номер»
     in property <int> next-number: 1;
     // короткое сообщение под инструментами («Текст скопирован»): уведомления Windows поверх полного экрана не видны
-    in property <string> status;
+    in-out property <string> status;
+    // что делать, пока рамки нет: «Видео: выделите область. Микрофон включён»
+    in property <string> hint;
+    // монитор, на котором стоят панели: на снимке всех экранов угол рамки может быть там, где экрана нет
+    in property <PxRect> home;
+    // «Готово» ещё и сохраняет файл — тогда «Копировать» нужна отдельно
+    in property <bool> with-file;
+    in property <bool> can-undo;
     // выделение под запись видео: в меню только «Весь этот экран»
     in property <bool> record-mode;
 
@@ -139,8 +153,18 @@ export component Overlay inherits Window {
     // третье — зажат Shift: ровная линия или квадрат
     callback draw-move(int, int, bool);
     callback draw-end();
+    // пустая строка — ничего не ставить, а правленый текст убрать
     callback put-text(int, int, string);
+    // двойной щелчок «Рукой» по тексту: true — его взяли в поле ввода; drop-text — вернуть как был
+    callback take-text(int, int) -> bool;
+    callback drop-text();
+    in-out property <string> typed <=> ti.text;
+    in-out property <int> text-x;
+    in-out property <int> text-y;
+    // кегль правленого текста; 0 — по ползунку толщины
+    in-out property <float> text-px;
     callback undo();
+    callback redo();
     // «Рука» нажала на пометку: true — её взяли (дальше draw-move и draw-end), false — тянем рамку
     callback grab-shape(int, int) -> bool;
     callback deselect();
@@ -176,13 +200,20 @@ export component Overlay inherits Window {
     // Esc сам дойдёт до редактора; иначе (фокус у ползунка и т. п.) его ловит программа и зовёт escape()
     out property <bool> keys-own: keys.has-focus || ti.has-focus;
     private property <bool> texting;
-    private property <int> text-x;
-    private property <int> text-y;
+    // тянут маркер рамки
+    private property <bool> resizing;
     private property <bool> colors-open;
     private property <bool> picking;
     private property <bool> menu-open;
     private property <length> menu-x;
     private property <length> menu-y;
+    // пункт под мышью или выбранный стрелками
+    private property <int> menu-at: -1;
+    private property <[{id: int, t: string}]> menu-items: record-mode
+        ? [{ id: 0, t: "Весь этот экран" }, { id: -1, t: "Отмена" }]
+        : [{ id: 0, t: "Весь этот экран" }, { id: 1, t: "Все экраны" }, { id: 2, t: "Активное окно" }, { id: -1, t: "Отмена" }];
+    // инструменты в порядке кнопок: клавиши 1–9 и 0
+    private property <[int]> tools: [9, 0, 1, 2, 3, 4, 5, 6, 7, 8];
 
     private property <length> sl: sel.x * 1phx;
     private property <length> st: sel.y * 1phx;
@@ -192,10 +223,19 @@ export component Overlay inherits Window {
     // угол, где отпустили мышь: панели встают к нему; не влезают снаружи — на противоположную сторону
     private property <bool> end-right: true;
     private property <bool> end-bottom: true;
-    private property <bool> fits-right: sr + 8px + sp.width <= root.width;
-    private property <bool> fits-left: sl - 8px - sp.width >= 0;
-    private property <bool> fits-below: sb + 8px + tb.height <= root.height;
-    private property <bool> fits-above: st - 8px - tb.height >= 0;
+    // края монитора с панелями и часть рамки на нём
+    private property <length> hl: home.x * 1phx;
+    private property <length> ht: home.y * 1phx;
+    private property <length> hr: min(root.width, (home.x + home.w) * 1phx);
+    private property <length> hb: min(root.height, (home.y + home.h) * 1phx);
+    private property <length> pl: max(sl, hl);
+    private property <length> pt: max(st, ht);
+    private property <length> pr: min(sr, hr);
+    private property <length> pb: min(sb, hb);
+    private property <bool> fits-right: pr + 8px + sp.width <= hr;
+    private property <bool> fits-left: pl - 8px - sp.width >= hl;
+    private property <bool> fits-below: pb + 8px + tb.height <= hb;
+    private property <bool> fits-above: pt - 8px - tb.height >= ht;
     private property <bool> to-right: end-right ? fits-right || !fits-left : fits-right && !fits-left;
     private property <bool> to-bottom: end-bottom ? fits-below || !fits-above : fits-below && !fits-above;
     // не влезли снаружи — встают внутрь рамки
@@ -235,22 +275,40 @@ export component Overlay inherits Window {
     // окно одно на все снимки: брошенные посреди дела пипетка, меню и рамка не должны достаться следующему
     public function reset() {
         dragging = false; drawing = false; moving = false; texting = false;
-        picking = false; colors-open = false; menu-open = false;
+        picking = false; colors-open = false; menu-open = false; resizing = false;
         ti.text = "";
+        text-px = 0;
         keys.focus();
     }
 
     public function escape() {
-        if texting { texting = false; ti.text = ""; keys.focus(); return; }
+        if texting { texting = false; ti.text = ""; text-px = 0; root.drop-text(); keys.focus(); return; }
         if picking || colors-open || menu-open { picking = false; colors-open = false; menu-open = false; return; }
         root.cancel();
     }
 
     function commit-text() {
-        if texting && ti.text != "" { root.put-text(text-x, text-y, ti.text); }
+        if texting { root.put-text(text-x, text-y, ti.text); }
         texting = false;
         ti.text = "";
+        text-px = 0;
         keys.focus();
+    }
+
+    function choose(id: int) { root.commit-text(); root.deselect(); root.tool = id; }
+
+    function menu-pick(id: int) {
+        root.menu-open = false;
+        if id < 0 { root.cancel(); } else { root.menu(id); }
+    }
+
+    // клавиатура без мыши: первая стрелка ставит рамку в середину кадра
+    function arrow(dx: int, dy: int, far: bool, grow: bool) {
+        if !root.has-sel {
+            root.sel = { x: floor(shot.width / 4), y: floor(shot.height / 4), w: max(4, floor(shot.width / 2)), h: max(4, floor(shot.height / 2)) };
+            root.has-sel = true;
+        } else if root.editing && shape-handles.length > 0 { root.edit-shape(2, dx * (far ? 20 : 1), dy * (far ? 20 : 1)); }
+        else { root.nudge(dx * (far ? 20 : 1), dy * (far ? 20 : 1), grow); }
     }
 
     // ровно по кадру: окно на 1 px выше монитора (см. overlay.rs)
@@ -285,11 +343,12 @@ export component Overlay inherits Window {
                 root.shift = ev.modifiers.shift;
                 if ev.kind == PointerEventKind.down && root.menu-open { root.menu-open = false; return; }
                 if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down && !root.editing && !root.dragging {
-                    root.menu-x = self.mouse-x; root.menu-y = self.mouse-y; root.menu-open = true;
+                    root.menu-x = self.mouse-x; root.menu-y = self.mouse-y; root.menu-at = -1; root.menu-open = true;
                     return;
                 }
                 if ev.button != PointerEventButton.left { return; }
                 if ev.kind == PointerEventKind.down {
+                    root.status = "";
                     if root.picking {
                         root.ink = root.pick(mx, my);
                         root.edit-shape(0, 0, 0);
@@ -328,6 +387,9 @@ export component Overlay inherits Window {
                         if root.has-sel { root.sel-changed(root.sel); } else { root.sel = root.prev; root.has-sel = true; }
                     } else if root.has-sel { root.done = true; root.finished(root.sel, ev.modifiers.control); }
                 }
+            }
+            double-clicked => {
+                if root.editing && root.tool == 9 && !root.texting && root.take-text(mx, my) { root.moving = false; root.texting = true; ti.focus(); ti.set-selection-offsets(10000, 10000); }
             }
             moved => {
                 if root.dragging {
@@ -394,9 +456,10 @@ export component Overlay inherits Window {
         width: h.hx == 3 && h.hy < 2 ? sel.w * 1phx : 8px;
         height: h.hx == 3 && h.hy >= 2 ? sel.h * 1phx : 8px;
         hx: h.hx; hy: h.hy;
-        grab(px, py) => { root.g-sel = root.sel; root.gx = px; root.gy = py; }
+        grab(px, py) => { root.commit-text(); root.resizing = true; root.g-sel = root.sel; root.gx = px; root.gy = py; }
         drag(px, py) => { root.sel = root.resized(root.g-sel, self.hx, self.hy, px - root.gx, py - root.gy); }
         release => {
+            root.resizing = false;
             if root.sel.w < 4 || root.sel.h < 4 { root.sel = root.g-sel; }
             if self.hx != 3 && self.hx != 1 { root.end-right = self.hx == 2; }
             if self.hx != 3 && self.hy != 1 { root.end-bottom = self.hy == 2; }
@@ -408,28 +471,41 @@ export component Overlay inherits Window {
         x: 0; y: 0; width: 0; height: 0;
         key-pressed(ev) => {
             if ev.text == Key.Escape { root.escape(); return accept; }
+            if root.menu-open {
+                if ev.text == Key.DownArrow { root.menu-at = mod(root.menu-at + 1, root.menu-items.length); return accept; }
+                if ev.text == Key.UpArrow { root.menu-at = mod(max(root.menu-at, 0) + root.menu-items.length - 1, root.menu-items.length); return accept; }
+                if (ev.text == Key.Return || ev.text == Key.Space) && root.menu-at >= 0 { root.menu-pick(root.menu-items[root.menu-at].id); return accept; }
+            }
+            if ev.text == Key.Menu && !root.editing && !root.dragging {
+                root.menu-x = (hl + hr) / 2 - 110px; root.menu-y = (ht + hb) / 2 - 70px; root.menu-at = 0; root.menu-open = true;
+                return accept;
+            }
+            // рамки нет — весь экран
+            if ev.text == Key.Return && !root.has-sel && !root.dragging && !root.editing { root.menu(0); return accept; }
             if ev.text == Key.Return && root.has-sel {
                 if root.editing { root.act("deliver"); } else { root.done = true; root.finished(root.sel, ev.modifiers.control); }
                 return accept;
             }
-            if root.has-sel && !root.dragging && !root.texting {
-                if root.editing && shape-handles.length > 0 {
-                    if ev.text == Key.LeftArrow { root.edit-shape(2, -1, 0); return accept; }
-                    if ev.text == Key.RightArrow { root.edit-shape(2, 1, 0); return accept; }
-                    if ev.text == Key.UpArrow { root.edit-shape(2, 0, -1); return accept; }
-                    if ev.text == Key.DownArrow { root.edit-shape(2, 0, 1); return accept; }
-                    if ev.text == Key.Delete || ev.text == Key.Backspace { root.edit-shape(3, 0, 0); return accept; }
+            if !root.dragging && !root.texting {
+                if ev.text == Key.LeftArrow { root.arrow(-1, 0, ev.modifiers.control, ev.modifiers.shift); return accept; }
+                if ev.text == Key.RightArrow { root.arrow(1, 0, ev.modifiers.control, ev.modifiers.shift); return accept; }
+                if ev.text == Key.UpArrow { root.arrow(0, -1, ev.modifiers.control, ev.modifiers.shift); return accept; }
+                if ev.text == Key.DownArrow { root.arrow(0, 1, ev.modifiers.control, ev.modifiers.shift); return accept; }
+                if root.editing && shape-handles.length > 0 && (ev.text == Key.Delete || ev.text == Key.Backspace) { root.edit-shape(3, 0, 0); return accept; }
+                if root.editing && !ev.modifiers.control && !ev.modifiers.alt && ev.text.is-float() {
+                    root.choose(root.tools[mod(ev.text.to-float() + 9, 10)]);
+                    return accept;
                 }
-                if ev.text == Key.LeftArrow { root.nudge(-1, 0, ev.modifiers.shift); return accept; }
-                if ev.text == Key.RightArrow { root.nudge(1, 0, ev.modifiers.shift); return accept; }
-                if ev.text == Key.UpArrow { root.nudge(0, -1, ev.modifiers.shift); return accept; }
-                if ev.text == Key.DownArrow { root.nudge(0, 1, ev.modifiers.shift); return accept; }
             }
             // буквы по раскладке: в русской Ctrl+C приходит как «с»
             if root.editing && ev.modifiers.control {
                 if ev.text == "c" || ev.text == "C" || ev.text == "с" || ev.text == "С" { root.act("copy"); return accept; }
                 if ev.text == "s" || ev.text == "S" || ev.text == "ы" || ev.text == "Ы" { root.act("save-as"); return accept; }
-                if ev.text == "z" || ev.text == "Z" || ev.text == "я" || ev.text == "Я" { root.undo(); return accept; }
+                if ev.text == "y" || ev.text == "Y" || ev.text == "н" || ev.text == "Н" { root.redo(); return accept; }
+                if ev.text == "z" || ev.text == "Z" || ev.text == "я" || ev.text == "Я" {
+                    if ev.modifiers.shift { root.redo(); } else { root.undo(); }
+                    return accept;
+                }
             }
             reject
         }
@@ -441,11 +517,15 @@ export component Overlay inherits Window {
             height: self.preferred-height;
             visible: root.texting;
             enabled: root.texting;
-            single-line: true;
+            single-line: false;
             font-family: "Segoe UI";
-            font-size: (10 + 2 * root.thickness) * 1phx;
+            font-size: (root.text-px > 0 ? root.text-px : 10 + 2 * root.thickness) * 1phx;
             color: root.ink;
-            accepted => { root.commit-text(); }
+            // Enter — готово, Shift+Enter — новая строка
+            key-pressed(ev) => {
+                if ev.text == Key.Return && !ev.modifiers.shift { root.commit-text(); return accept; }
+                reject
+            }
         }
     }
     if texting: Rectangle {
@@ -460,17 +540,19 @@ export component Overlay inherits Window {
         width: tbl.preferred-width;
         height: tbl.preferred-height;
         private property <length> shift: side-in && bar-in ? sp.width + 12px : 0;
-        x: max(4px, min(to-right ? sr - shift - self.width : sl + shift, root.width - self.width - 4px));
-        private property <length> y0: to-bottom ? (bar-in ? sb - 8px - self.height : sb + 8px) : (bar-in ? st + 8px : st - 8px - self.height);
+        x: max(hl + 4px, min(to-right ? pr - shift - self.width : pl + shift, hr - self.width - 4px));
+        private property <length> y0: to-bottom ? (bar-in ? pb - 8px - self.height : pb + 8px) : (bar-in ? pt + 8px : pt - 8px - self.height);
         // маленькая рамка: высокая панель действий свисает за край рамки и встаёт поперёк — тогда уходим за неё
         private property <bool> hits: self.x < sp.x + sp.width && self.x + self.width > sp.x && y0 < sp.y + sp.height && y0 + self.height > sp.y;
-        y: !hits ? y0 : to-bottom ? min(sp.y + sp.height + 6px, root.height - self.height - 4px) : max(4px, sp.y - 6px - self.height);
+        y: !hits ? y0 : to-bottom ? min(sp.y + sp.height + 6px, hb - self.height - 4px) : max(ht + 4px, sp.y - 6px - self.height);
+        // под панелью нет места для подсказки
+        private property <bool> tip-up: self.y + self.height + 32px > hb;
         tbl := HorizontalLayout {
             padding: 4px;
             spacing: 2px;
             // id — номер инструмента (0–8 — рисование, как TOOLS в editor_ui.rs; 9 — «Рука», первая в ряду)
             for t in [
-                { id: 9, icon: StudioIcons.hand, tip: "Рука — двигать рамку и пометки" },
+                { id: 9, icon: StudioIcons.hand, tip: "Рука: двигать рамку и пометки" },
                 { id: 0, icon: StudioIcons.arrow, tip: "Стрелка" },
                 { id: 1, icon: StudioIcons.line, tip: "Линия" },
                 { id: 2, icon: StudioIcons.pen, tip: "Карандаш" },
@@ -481,8 +563,10 @@ export component Overlay inherits Window {
                 { id: 7, icon: StudioIcons.number, tip: "Номер" },
                 { id: 8, icon: StudioIcons.blur, tip: "Размытие" },
             ]: IconButton {
-                icon: t.icon; tip: t.tip; checked: root.tool == t.id;
-                clicked => { root.commit-text(); root.deselect(); root.tool = t.id; }
+                // цифра — клавиша инструмента, в порядке кнопок
+                icon: t.icon; tip: t.tip + " (" + (t.id == 9 ? 1 : mod(t.id + 2, 10)) + ")"; checked: root.tool == t.id;
+                tip-up: tb.tip-up; lo: hl; hi: hr;
+                clicked => { root.choose(t.id); }
             }
             Rectangle { width: 1px; background: Theme.line; }
             VerticalLayout {
@@ -491,37 +575,38 @@ export component Overlay inherits Window {
                     width: 110px;
                     label: "Толщина"; minimum: 1; maximum: 20;
                     value: root.thickness;
-                    moved(v) => { root.thickness = round(v); root.edit-shape(1, 0, 0); }
+                    moved(v) => { root.text-px = 0; root.thickness = round(v); root.edit-shape(1, 0, 0); }
                 }
             }
             Text {
                 width: 22px; vertical-alignment: center; horizontal-alignment: center;
                 text: root.thickness; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
             }
-            Rectangle {
-                width: 32px;
-                border-radius: Theme.radius-control;
-                background: cta.has-hover ? Theme.subtle : transparent;
+            IconButton {
+                width: 32px; tip: "Цвет: " + Inks.name(root.ink); tip-up: tb.tip-up; lo: hl; hi: hr;
                 Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.ink; border-width: Theme.hair; border-color: Theme.line; }
-                cta := TouchArea { clicked => { root.colors-open = !root.colors-open; } }
+                clicked => { root.colors-open = !root.colors-open; }
             }
             Rectangle { width: 1px; background: Theme.line; }
-            IconButton { icon: StudioIcons.undo; tip: "Отменить (Ctrl+Z)"; clicked => { root.undo(); } }
+            IconButton {
+                icon: StudioIcons.undo; tip: "Отменить (Ctrl+Z), вернуть (Ctrl+Y)"; enabled: root.can-undo; tip-up: tb.tip-up; lo: hl; hi: hr;
+                clicked => { root.commit-text(); root.undo(); }
+            }
         }
     }
 
     if editing && status != "": Panel {
-        x: tb.x;
-        y: tb.y + tb.height + 4px + self.height <= root.height ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
-        width: stt.preferred-width + 24px;
-        height: 32px;
-        stt := Text { text: root.status; color: Theme.text; font-family: Theme.font; font-size: Theme.body; }
+        x: min(tb.x, hr - self.width - 4px);
+        y: tb.y + tb.height + 4px + self.height <= hb ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
+        width: min(460px, stt.preferred-width + 24px);
+        height: stt.preferred-height + 14px;
+        stt := Text { width: parent.width - 24px; text: root.status; color: Theme.text; font-family: Theme.font; font-size: Theme.body; wrap: word-wrap; }
     }
 
     // готовые цвета и пипетка
     if editing && colors-open: Panel {
-        x: min(tb.x + tb.width - self.width, root.width - self.width - 4px);
-        y: tb.y + tb.height + 4px + self.height <= root.height ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
+        x: min(tb.x + tb.width - self.width, hr - self.width - 4px);
+        y: tb.y + tb.height + 4px + self.height <= hb ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
         width: cl.preferred-width;
         height: cl.preferred-height;
         cl := HorizontalLayout {
@@ -531,16 +616,21 @@ export component Overlay inherits Window {
                 width: 28px; height: 28px;
                 border-radius: Theme.radius-control;
                 background: sw.has-hover ? Theme.subtle : transparent;
+                function take() { root.ink = c; root.colors-open = false; root.edit-shape(0, 0, 0); }
+                accessible-role: radio-button; accessible-label: Inks.name(c); accessible-checkable: true; accessible-checked: root.ink == c;
+                accessible-action-default => { self.take(); }
                 Rectangle {
                     width: 20px; height: 20px; border-radius: 10px; background: c;
                     border-width: root.ink == c ? 2px : 1px;
                     border-color: root.ink == c ? Theme.accent : Theme.line;
                 }
-                sw := TouchArea { clicked => { root.ink = c; root.colors-open = false; root.edit-shape(0, 0, 0); } }
+                swk := Press { activate => { parent.take(); } }
+                FocusRing { show: swk.has-focus; }
+                sw := TouchArea { clicked => { parent.take(); } }
             }
             Rectangle { width: 1px; background: Theme.line; }
             IconButton {
-                icon: StudioIcons.dropper; tip: "Цвет с экрана";
+                icon: StudioIcons.dropper; tip: "Цвет с экрана"; tip-up: tb.tip-up; lo: hl; hi: hr;
                 clicked => { root.colors-open = false; root.picking = true; }
             }
         }
@@ -551,22 +641,25 @@ export component Overlay inherits Window {
         visible: editing;
         width: sbl.preferred-width;
         height: sbl.preferred-height;
-        x: to-right ? (side-in ? sr - 8px - self.width : sr + 8px) : (side-in ? sl + 8px : sl - 8px - self.width);
-        y: max(4px, min(to-bottom ? sb - self.height : st, root.height - self.height - 4px));
+        x: to-right ? (side-in ? pr - 8px - self.width : pr + 8px) : (side-in ? pl + 8px : pl - 8px - self.width);
+        y: max(ht + 4px, min(to-bottom ? pb - self.height : pt, hb - self.height - 4px));
         sbl := VerticalLayout {
             padding: 4px;
-            spacing: 2px;
+            // без сохранения в файл «Готово» и «Копировать» делают одно и то же — кнопка одна
             for a in [
-                { id: "deliver", icon: StudioIcons.check, tip: "Готово (Enter)" },
-                { id: "copy", icon: StudioIcons.copy, tip: "Копировать (Ctrl+C)" },
+                { id: "deliver", icon: StudioIcons.check, tip: root.with-file ? "Скопировать и сохранить (Enter)" : "Скопировать (Enter)" },
+                { id: root.with-file ? "copy" : "", icon: StudioIcons.copy, tip: "Только скопировать (Ctrl+C)" },
                 { id: "save-as", icon: StudioIcons.save, tip: "Сохранить как (Ctrl+S)" },
                 { id: "ocr", icon: StudioIcons.ocr, tip: "Распознать текст" },
                 { id: "pin", icon: StudioIcons.pin, tip: "Закрепить поверх окон" },
                 { id: "print", icon: StudioIcons.print, tip: "Печать" },
                 { id: "close", icon: StudioIcons.close, tip: "Закрыть (Esc)" },
-            ]: IconButton {
-                icon: a.icon; primary: a.id == "deliver"; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
-                clicked => { root.commit-text(); root.act(a.id); }
+            ]: VerticalLayout {
+                padding-top: a.id == "" || a.id == "deliver" ? 0px : 2px;
+                if a.id != "": IconButton {
+                    icon: a.icon; primary: a.id == "deliver"; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
+                    clicked => { root.commit-text(); root.act(a.id); }
+                }
             }
         }
     }
@@ -578,22 +671,37 @@ export component Overlay inherits Window {
         height: ml.preferred-height;
         ml := VerticalLayout {
             padding: 4px;
-            for m in root.record-mode
-                ? [{ id: 0, t: "Весь этот экран" }, { id: -1, t: "Отмена" }]
-                : [{ id: 0, t: "Весь этот экран" }, { id: 1, t: "Все экраны" }, { id: 2, t: "Активное окно" }, { id: -1, t: "Отмена" }]: Rectangle {
+            for m[i] in root.menu-items: Rectangle {
                 height: 32px;
                 border-radius: Theme.radius-control;
-                background: mt.has-hover ? Theme.subtle : transparent;
+                background: root.menu-at == i ? Theme.subtle : transparent;
+                accessible-role: button; accessible-label: m.t;
+                accessible-action-default => { root.menu-pick(m.id); }
                 Text { x: 12px; text: m.t; color: Theme.text; font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; }
                 mt := TouchArea {
-                    clicked => {
-                        root.menu-open = false;
-                        if m.id < 0 { root.cancel(); } else { root.menu(m.id); }
-                    }
+                    changed has-hover => { root.menu-at = self.has-hover ? i : -1; }
+                    clicked => { root.menu-pick(m.id); }
                 }
             }
         }
     }
+
+    // размер рамки, пока её ставят
+    if cut && (!editing || dragging || resizing): Panel {
+        width: szt.preferred-width + 16px; height: 24px;
+        x: max(hl + 4px, min(sl, hr - self.width - 4px));
+        y: !editing && st - self.height - 6px >= ht ? st - self.height - 6px : st + 6px;
+        szt := Text { text: sel.w + " × " + sel.h; color: Theme.text; font-family: Theme.font; font-size: Theme.caption; }
+    }
+
+    // что сейчас выделяют; под мышью плашки нет, чтобы не закрывала то, что снимают
+    if hint != "" && !cut && !editing && !menu-open
+        && !(ta.mouse-y < ht + 90px && ta.mouse-x > (hl + hr - hnt.preferred-width) / 2 - 60px && ta.mouse-x < (hl + hr + hnt.preferred-width) / 2 + 60px): Panel {
+        width: hnt.preferred-width + 32px; height: 38px;
+        x: (hl + hr - self.width) / 2; y: ht + 24px;
+        Text { text: root.hint; color: Theme.text; font-family: Theme.font; font-size: Theme.body; }
+    }
+    hnt := Text { visible: false; text: root.hint; font-family: Theme.font; font-size: Theme.body; }
 
     // пипетка: лупа 8× (15×15 пикселей кадра в квадрате 120×120) рядом с курсором
     if picking: Panel {
@@ -623,7 +731,7 @@ export component Overlay inherits Window {
         }
         lbl := Text {
             x: 30px; y: 128px; height: 20px; vertical-alignment: center;
-            text: "Клик — взять цвет"; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
+            text: "Щелчок берёт цвет"; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
         }
     }
 }

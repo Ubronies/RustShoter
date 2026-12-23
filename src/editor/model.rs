@@ -164,21 +164,33 @@ pub struct Doc {
     pub shapes: Vec<Shape>,
     /// состояния до каждого изменения — для «Отменить»
     history: Vec<Vec<Shape>>,
+    /// отменённое — для «Вернуть»; новая правка его забывает
+    undone: Vec<Vec<Shape>>,
 }
 
 impl Doc {
-    pub fn new(base: RgbaImage) -> Doc { Doc { base, shapes: Vec::new(), history: Vec::new() } }
+    pub fn new(base: RgbaImage) -> Doc { Doc { base, shapes: Vec::new(), history: Vec::new(), undone: Vec::new() } }
 
     /// Запомнить пометки как есть: следующая «Отмена» вернёт их.
-    pub fn checkpoint(&mut self) { self.history.push(self.shapes.clone()); }
+    pub fn checkpoint(&mut self) { self.history.push(self.shapes.clone()); self.undone.clear(); }
 
     pub fn push(&mut self, s: Shape) { self.checkpoint(); self.shapes.push(s); }
 
     pub fn remove(&mut self, i: usize) { if i < self.shapes.len() { self.checkpoint(); self.shapes.remove(i); } }
 
     pub fn undo(&mut self) -> bool {
-        match self.history.pop() { Some(s) => { self.shapes = s; true } None => false }
+        let Some(s) = self.history.pop() else { return false };
+        self.undone.push(std::mem::replace(&mut self.shapes, s));
+        true
     }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(s) = self.undone.pop() else { return false };
+        self.history.push(std::mem::replace(&mut self.shapes, s));
+        true
+    }
+
+    pub fn can_undo(&self) -> bool { !self.history.is_empty() }
 
     /// Верхняя пометка под точкой.
     pub fn at(&self, p: Pt) -> Option<usize> { self.shapes.iter().rposition(|s| s.hit(p)) }
@@ -187,7 +199,7 @@ impl Doc {
     /// Вышедшие за рамку не теряются: вернёшь рамку — появятся снова.
     pub fn recrop(&mut self, base: RgbaImage, dx: f32, dy: f32) {
         self.base = base;
-        self.shapes.iter_mut().chain(self.history.iter_mut().flatten()).for_each(|s| s.translate(dx, dy));
+        self.shapes.iter_mut().chain(self.history.iter_mut().chain(&mut self.undone).flatten()).for_each(|s| s.translate(dx, dy));
     }
 
     /// Следующий номер для кружка: на единицу больше самого большого (после отмены — пересчитывается сам).
@@ -222,6 +234,24 @@ mod tests {
         assert_eq!(d.next_number(), 3);
         assert!(d.undo());
         assert_eq!(d.next_number(), 2);
+    }
+
+    #[test]
+    fn redo_returns_undone_until_new_change() {
+        let mut d = doc(100, 100);
+        assert!(!d.can_undo() && !d.redo());
+        d.push(num(1));
+        d.push(num(2));
+        assert!(d.undo() && d.undo() && !d.can_undo());
+        // рамку между отменой и возвратом сдвинули — возвращённое стоит на своём месте экрана
+        d.recrop(image::RgbaImage::new(100, 100), 5.0, 0.0);
+        assert!(d.redo());
+        let mut moved = num(1);
+        moved.translate(5.0, 0.0);
+        assert_eq!(d.shapes, [moved]);
+        d.push(num(7));
+        assert!(!d.redo(), "после новой пометки возвращать нечего");
+        assert_eq!(d.shapes.len(), 2);
     }
 
     #[test]

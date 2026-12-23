@@ -25,7 +25,7 @@ pub fn next(s: RecState, a: Action) -> Effect {
         (Action::Record, Recording | Paused) => Effect::Stop,
         (Action::Pause, Recording) => Effect::Pause,
         (Action::Pause, Paused) => Effect::Resume,
-        (Action::Draw, Recording | Paused) => Effect::ToggleDraw,
+        (Action::Draw | Action::Esc, Recording | Paused) => Effect::ToggleDraw,
         _ => Effect::Ignore,
     }
 }

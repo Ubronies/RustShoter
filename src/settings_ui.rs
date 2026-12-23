@@ -1,5 +1,5 @@
 //! Окно настроек: значения туда-обратно, запись сочетаний, папка, тема по системе.
-use crate::{flow, frame, overlay, tray, Cfg, HotkeyInfo, SettingsWindow, Theme};
+use crate::{flow, frame, install, overlay, tray, Cfg, HotkeyInfo, SettingsWindow, Theme, Typed};
 use rustshoter::filename::{self, NameCtx, PRESETS};
 use rustshoter::hotkeys::{self, Action};
 use rustshoter::settings::{AppTheme, CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
@@ -148,6 +148,13 @@ fn refresh_devices(cfg: &Cfg, s: &Settings) {
     DEVS.with(|d| *d.borrow_mut() = Some(ids));
 }
 
+/// Вставка на место курсора (в байтах), отделённая пробелом от того, что перед ней. Ответ — текст и новое место курсора.
+fn insert_at(text: &str, at: usize, ins: &str) -> (String, usize) {
+    let (a, b) = text.split_at_checked(at).unwrap_or((text, ""));
+    let gap = if a.is_empty() || a.ends_with(' ') { "" } else { " " };
+    (format!("{a}{gap}{ins}{b}"), a.len() + gap.len() + ins.len())
+}
+
 fn preview_video(template: &str) -> String {
     let ctx = NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: "" };
     format!("{}.mp4", filename::render(template, &ctx))
@@ -217,7 +224,7 @@ const ORDER: [Action; 8] = [Action::Region, Action::Window, Action::Monitor, Act
 /// Сочетания для окна; `errors` — по местам `hotkey_list`.
 pub fn hotkey_model(h: &Hotkeys, errors: &[String; 8]) -> ModelRc<HotkeyInfo> {
     let rows: Vec<HotkeyInfo> = hotkey_list(h).iter().zip(hotkey_list(&Hotkeys::default())).zip(errors).map(|((k, default), e)| HotkeyInfo {
-        keys: keycaps(k), error: e.into(), reset: if *k == default { "".into() } else { default.into() },
+        keys: keycaps(k), text: k.replace('+', " + ").into(), error: e.into(), reset: if *k == default { "".into() } else { default.into() },
     }).collect();
     ModelRc::new(VecModel::from(rows))
 }
@@ -258,6 +265,12 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     cfg.set_version(env!("CARGO_PKG_VERSION").into());
     cfg.set_preset_names(strings(PRESETS.iter().map(|(n, t)| format!("{n} — {}", preview(t, 0)))));
     cfg.set_preset_templates(strings(PRESETS.iter().map(|(_, t)| t.to_string())));
+    // у видео нет окна, а в начале имени — «Видео»
+    let video: Vec<_> = PRESETS.iter().filter(|(_, t)| !t.contains("{w}")).map(|(n, t)| (n, t.replace("Скриншот", "Видео"))).collect();
+    cfg.set_video_preset_names(strings(video.iter().map(|(n, t)| format!("{n} — {}", preview_video(t)))));
+    cfg.set_video_preset_templates(strings(video.into_iter().map(|(_, t)| t)));
+    cfg.set_gpu_running(flow::settings().gpu_render);
+    cfg.set_can_install(tray::can_install());
     fill(&cfg, &flow::settings());
     apply_hotkeys(&cfg);
 
@@ -269,7 +282,12 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         flow::update(|s| read(&cfg, s));
         let now = flow::settings();
         if now.autostart != before.autostart {
-            if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShoter", &format!("Автозапуск: {e}")); }
+            if let Err(e) = winsys::set_autostart(now.autostart) {
+                rustshoter::log::line(&format!("автозапуск: {e}"));
+                flow::update(|s| s.autostart = before.autostart);
+                cfg.set_autostart(before.autostart);
+                tray::toast("RustShoter", "Автозапуск не изменился: Windows не дала записать настройку. Обычно мешает антивирус: разрешите в нём RustShoter и попробуйте ещё раз");
+            }
         }
         if now.silent != before.silent { tray::set_silent(now.silent); }
         // окно настроек — сразу; остальные окна берут тему при следующем показе
@@ -321,10 +339,10 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         // UAC ждём не в потоке окна
         std::thread::spawn(move || {
             let elevated = winsys::is_elevated();
-            let ok = if !crate::install::is_installed() {
+            let ok = if !install::is_installed() {
                 true // переносной копии задача не нужна: выбор сработает, когда её установят
             } else if on {
-                crate::install::ask_admin("on")
+                install::ask_admin("on")
             } else {
                 // shortcut: выключение без прав не удаляет задачу (лишнее окно UAC) — она просто не используется
                 !elevated || rustshoter::admintask::delete().is_ok()
@@ -333,10 +351,9 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
                 if !ok { tray::toast("RustShoter", "Не получилось: права администратора не выданы"); return; }
                 flow::update(|s| s.admin_start = on);
                 if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_admin_start(on); }
-                // включили без прав — сразу перезапуститься с ними
-                if on && !elevated && crate::install::is_installed() {
-                    let run = || if rustshoter::admintask::run() { Ok(()) } else { Err("задача не запустилась".into()) };
-                    let e = tray::hand_over(run);
+                // включили без прав — сразу перезапуститься с ними: новая копия сама возьмёт права и снова откроет настройки
+                if on && !elevated && install::is_installed() {
+                    let e = restart(install::ABOUT_ARG);
                     tray::toast("RustShoter", &format!("Права администратора включатся со следующего запуска: {e}"));
                 }
             });
@@ -347,9 +364,19 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
         let Some(w) = ww.upgrade() else { return };
         match winsys::disable_snipping_prtscr() {
             Ok(()) => { w.global::<Cfg>().set_prtscr_relogin(true); apply_hotkeys(&w.global::<Cfg>()); }
-            Err(e) => tray::toast("RustShoter", &format!("Не получилось: {e}")),
+            Err(e) => {
+                rustshoter::log::line(&format!("«Ножницы»: {e}"));
+                tray::toast("RustShoter", "Windows не дала отключить «Ножницы». Это можно сделать самому: Параметры, Специальные возможности, Клавиатура, PRINT SCREEN");
+            }
         }
     });
+    cfg.on_install(|| tray::send(tray::TrayCmd::Install));
+    cfg.on_restart(|| { let e = restart(install::ABOUT_ARG); tray::toast("RustShoter", &format!("Не перезапустилось: {e}")); });
+    cfg.on_report(|| {
+        crate::actions::open_folder(&rustshoter::log::dir());
+        crate::actions::open(&format!("{}/issues/new/choose", rustshoter::update::PAGE));
+    });
+    cfg.on_insert(|t, at, ins| { let (text, caret) = insert_at(&t, at as usize, &ins); Typed { text: text.into(), caret: caret as i32 } });
     let ww = w.as_weak();
     cfg.on_set_name(move |t| {
         flow::update(|s| s.shot_name = t.to_string());
@@ -382,7 +409,7 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     let ww = w.as_weak();
     w.on_minimize_clicked(move || if let Some(w) = ww.upgrade() { w.window().set_minimized(true); });
     let ww = w.as_weak();
-    w.on_close_clicked(move || if let Some(w) = ww.upgrade() { let _ = w.hide(); });
+    w.on_close_clicked(move || if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_first_run(false); let _ = w.hide(); });
     cfg.on_open_url(|u| crate::actions::open(&u));
     SETTINGS.with(|s| *s.borrow_mut() = Some(w.as_weak()));
     cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
@@ -401,6 +428,11 @@ pub fn setup(w: &SettingsWindow) -> std::rc::Rc<dyn Fn()> {
     });
     SHOW.with(|s| *s.borrow_mut() = Some(show.clone()));
     show
+}
+
+/// Запустить себя заново с ключом и выйти; возврат — только если не вышло.
+fn restart(arg: &str) -> String {
+    tray::hand_over(|| std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| install::launch(&exe, arg)))
 }
 
 thread_local! {
@@ -457,10 +489,13 @@ pub mod tests {
         cfg.set_admin_member(true);
         cfg.set_admin_start(true);
         cfg.set_also_save(true);
+        cfg.set_always_editor(true);
+        cfg.set_show_cursor(true);
         cfg.set_check_updates(true);
         cfg.set_video_quality(2);
         cfg.on_preview_name(|_, _| "2026-12-21 10-42-05.png".into());
         cfg.on_preview_video(|_| "2026-12-21 10-42-05.mp4".into());
+        cfg.set_preset_names(strings(PRESETS.iter().map(|(n, t)| format!("{n} — {}", preview(t, 0)))));
         cfg.set_shots_dir(r"C:\Users\User\Pictures\RustShoter".into());
         cfg.set_video_dir(r"C:\Users\User\Videos\RustShoter".into());
         w.show().unwrap();
@@ -488,6 +523,7 @@ pub mod tests {
         let cfg = w.global::<Cfg>();
         cfg.set_format(1);
         cfg.set_prtscr_taken(true);
+        cfg.set_gpu_render(true); // «Перезапустить» в строке
         cfg.set_hotkeys(hotkey_model(&Hotkeys::default(), &std::array::from_fn(|_| "Сочетание занято другой программой, выберите другое".to_string())));
         cfg.set_update_kind(Update::Failed as i32);
         cfg.set_update_text("Не обновилось: соединение разорвано на середине, файл скачан не полностью. Попробуйте ещё раз".into());
@@ -496,6 +532,14 @@ pub mod tests {
             crate::test_ui::render(940, 620);
             assert!(w.get_fits(), "раздел {page} не помещается");
         }
+        cfg.set_can_install(true);
+        crate::test_ui::render(940, 620);
+        assert!(w.get_fits(), "«Программа» с плашкой «Установить»");
+        // предложение обновиться выше ошибки: ссылка, кнопка и пояснение
+        cfg.set_update_kind(Update::Offer as i32);
+        cfg.set_update_text("Вышла версия 0.10.10".into());
+        crate::test_ui::render(940, 620);
+        assert!(w.get_fits());
         // сама мерка работает: лишнее она замечает
         cfg.set_update_text("слово ".repeat(400).into());
         crate::test_ui::render(940, 620);
@@ -556,8 +600,100 @@ pub mod tests {
         w.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
         w.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
         assert!(cfg.get_show_cursor(), "щелчок включил");
+        // щелчок по названию строки — то же самое
+        let position = slint::LogicalPosition::new(300.0, position.y);
+        w.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        assert!(!cfg.get_show_cursor(), "вся строка нажимается");
         w.window().dispatch_event(WindowEvent::PointerExited);
         assert!(shot(false) == off, "настройку выключили не здесь — переключатель это показал");
+    }
+
+    fn tap(w: &SettingsWindow, k: impl Into<SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = k.into();
+        for e in [WindowEvent::KeyPressed { text: text.clone() }, WindowEvent::KeyReleased { text }] { w.window().dispatch_event(e); }
+    }
+
+    fn click(w: &SettingsWindow, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        for e in [WindowEvent::PointerPressed { position, button: PointerEventButton::Left }, WindowEvent::PointerReleased { position, button: PointerEventButton::Left }] { w.window().dispatch_event(e); }
+    }
+
+    /// «Изменить» у имени файла на «Сохранении».
+    const NAME_BUTTON: (f32, f32) = (863.0, 198.0);
+
+    #[test]
+    fn insert_goes_to_caret() {
+        assert_eq!(insert_at("Снимок {n}", "Снимок ".len(), "{w}"), ("Снимок {w}{n}".into(), "Снимок {w}".len()));
+        assert_eq!(insert_at("Снимок", 100, "{n}"), ("Снимок {n}".into(), "Снимок {n}".len()), "курсор дальше конца");
+        assert_eq!(insert_at("", 0, "{n}"), ("{n}".into(), 3));
+    }
+
+    #[test]
+    fn name_dialog_works_from_keyboard() {
+        use slint::platform::{Key, WindowEvent};
+        let w = full_window();
+        let cfg = w.global::<Cfg>();
+        cfg.set_shot_name("abc".into());
+        cfg.set_preset_names(strings(["первый", "второй", "третий"].map(str::to_string)));
+        cfg.set_preset_templates(strings(["t1", "t2", "t3"].map(str::to_string)));
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = saved.clone();
+        cfg.on_set_name(move |t| s.borrow_mut().push(t.to_string()));
+        w.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        w.set_page(1);
+        let open = || { crate::test_ui::render(940, 620); click(&w, NAME_BUTTON.0, NAME_BUTTON.1); crate::test_ui::render(940, 620); };
+        open();
+        // курсор в конце, Enter сохраняет
+        tap(&w, "d");
+        tap(&w, Key::Return);
+        assert_eq!(*saved.borrow(), ["abcd"]);
+        // список вариантов: Shift+Tab из поля, пробел, стрелка, Enter
+        open();
+        tap(&w, Key::Backtab);
+        tap(&w, Key::Space);
+        crate::test_ui::render(940, 620);
+        tap(&w, Key::DownArrow);
+        tap(&w, Key::Return);
+        crate::test_ui::render(940, 620);
+        // Tab обходит диалог по кругу и под затемнение не уходит: переключатели разделов и строк молчат
+        let (page, save) = (w.get_page(), cfg.get_also_save());
+        let ring: Vec<_> = (0..12).map(|_| { tap(&w, Key::Tab); crate::test_ui::render(940, 620) }).collect();
+        // поле, четыре вставки, «Отмена», «Сохранить», список — и снова поле (первый и девятый шаг, курсор в поле не мигает в счёт)
+        assert!(ring[1] == ring[9] && ring[2] == ring[10] && ring[1] != ring[2], "круг из восьми остановок");
+        assert_eq!((w.get_page(), cfg.get_also_save()), (page, save));
+        // 12 шагов = круг и ещё четыре: поле, «Дата», «Время», «Номер»; назад в поле
+        for _ in 0..3 { tap(&w, Key::Backtab); }
+        tap(&w, Key::Return);
+        assert_eq!(*saved.borrow(), ["abcd", "t2"]);
+    }
+
+    #[test]
+    fn hotkey_is_cleared_and_reset_from_keyboard() {
+        use slint::platform::{Key, WindowEvent};
+        let w = full_window();
+        let cfg = w.global::<Cfg>();
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (a, b) = (log.clone(), log.clone());
+        cfg.on_clear_hotkey(move |i| a.borrow_mut().push(("убрать", i)));
+        cfg.on_reset_hotkey(move |i| b.borrow_mut().push(("вернуть", i)));
+        cfg.on_record_start(|_| {});
+        w.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        w.set_page(0);
+        crate::test_ui::render(940, 620);
+        // сочетание «Окно» изменено: у него есть обе кнопки. Щелчок начинает запись, Esc её отменяет, клавиатура остаётся у поля
+        click(&w, 880.0, 154.0);
+        assert_eq!(cfg.get_recording(), 1);
+        tap(&w, Key::Escape);
+        tap(&w, Key::Delete);
+        tap(&w, Key::Backtab);
+        tap(&w, Key::Return);
+        tap(&w, Key::Backtab);
+        tap(&w, Key::Backtab);
+        tap(&w, Key::Return);
+        assert_eq!(*log.borrow(), [("убрать", 1), ("убрать", 1), ("вернуть", 1)]);
     }
 
     #[test]
@@ -592,15 +728,48 @@ pub mod tests {
             let position = slint::LogicalPosition::new(x, y);
             for e in [WindowEvent::PointerPressed { position, button: PointerEventButton::Left }, WindowEvent::PointerReleased { position, button: PointerEventButton::Left }] { w.window().dispatch_event(e); }
         };
-        press(863.0, 242.0);
+        press(NAME_BUTTON.0, NAME_BUTTON.1);
         save("p1-name.png", 940, 620);
-        // «Отмена» в диалоге
-        press(570.0, 480.0);
+        // открытый список вариантов, потом Esc — список, ещё Esc — диалог
+        for k in [slint::platform::Key::Backtab, slint::platform::Key::Space] { tap(&w, k); }
+        save("p1-list.png", 940, 620);
+        for _ in 0..2 { tap(&w, slint::platform::Key::Escape); }
+        w.set_page(4);
+        w.global::<Cfg>().set_can_install(true);
+        w.global::<Cfg>().set_gpu_render(true);
+        save("p4-portable.png", 940, 620);
         w.set_page(0);
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(790.0, 154.0) });
+        save("p0-tip.png", 940, 620);
+        w.global::<Cfg>().set_first_run(true);
+        save("p0-first.png", 940, 620);
+        w.global::<Cfg>().set_prtscr_taken(true);
+        w.global::<Cfg>().set_prtscr_relogin(true);
+        save("p0-ours.png", 940, 620);
+        w.global::<Cfg>().set_prtscr_relogin(false);
         w.global::<Cfg>().set_prtscr_taken(true);
         w.global::<Cfg>().set_update_kind(Update::Offer as i32);
         w.global::<Cfg>().set_update_text("Вышла версия 0.7.1".into());
         save("p0-offer.png", 940, 620);
+        let h = crate::HistoryWindow::new().unwrap();
+        h.window().set_size(slint::PhysicalSize::new(940, 620));
+        h.global::<Theme>().set_win10(winsys::is_win10());
+        h.show().unwrap();
+        h.set_hotkey("PrtScr".into());
+        save("hist-empty.png", 940, 620);
+        h.set_times(strings(["21.12, 10:42", "21.12, 10:40"].map(str::to_string)));
+        h.set_shots(ModelRc::new(VecModel::from(vec![slint::Image::from_rgba8(slint::SharedPixelBuffer::new(160, 90)); 2])));
+        h.set_copied(0);
+        save("hist.png", 940, 620);
+        let pin = crate::Pin::new().unwrap();
+        pin.window().set_size(slint::PhysicalSize::new(320, 180));
+        let mut b = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 180);
+        b.make_mut_slice().fill(slint::Rgba8Pixel::new(205, 215, 225, 255));
+        pin.set_img(slint::Image::from_rgba8(b));
+        pin.show().unwrap();
+        crate::test_ui::render(320, 180);
+        pin.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(100.0, 100.0) });
+        save("pin.png", 320, 180);
         let o = crate::Overlay::new().unwrap();
         o.window().set_size(slint::PhysicalSize::new(1100, 640));
         o.global::<Theme>().set_dark(true);
@@ -613,8 +782,29 @@ pub mod tests {
         o.set_done(true);
         o.set_editing(true);
         o.set_tool(2);
+        o.set_home(crate::PxRect { x: 0, y: 0, w: 1100, h: 640 });
         o.show().unwrap();
         save("editor.png", 1100, 640);
+        o.set_status("Не сохранилось: в папку C:\\Снимки нельзя писать. Выберите другую в настройках".into());
+        save("ov-status.png", 1100, 640);
+        // рамка во весь кадр: подсказка над панелью
+        o.set_status("".into());
+        o.set_sel(crate::PxRect { x: 0, y: 0, w: 1100, h: 640 });
+        crate::test_ui::render(1100, 640);
+        o.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(640.0, 612.0) });
+        save("ov-tip.png", 1100, 640);
+        o.set_editing(false);
+        o.set_done(false);
+        o.set_sel(crate::PxRect { x: 200, y: 120, w: 640, h: 380 });
+        save("ov-size.png", 1100, 640);
+        o.set_has_sel(false);
+        o.set_sel(Default::default());
+        o.set_hint("Видео: выделите область. Микрофон включён".into());
+        save("ov-hint.png", 1100, 640);
+        let position = slint::LogicalPosition::new(300.0, 300.0);
+        o.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+        o.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(340.0, 350.0) });
+        save("ov-menu.png", 1100, 640);
         for (dark, th) in [(true, "dark"), (false, "light")] {
             for full in [false, true] {
                 let p = crate::TrayPanel::new().unwrap();
@@ -642,6 +832,18 @@ pub mod tests {
                 save(&format!("{name}-{th}.png"), w, h);
             };
             save("rec-ready");
+            r.set_has_sys(false);
+            r.set_message("Микрофон не записывается: устройство не открылось. Выберите другое по стрелке справа от микрофона".into());
+            save("rec-mic");
+            r.set_message("".into());
+            r.set_has_mic(false);
+            save("rec-silent");
+            r.set_has_mic(true);
+            r.set_started(true);
+            r.set_sure(true);
+            save("rec-sure");
+            r.set_sure(false);
+            r.set_has_sys(true);
             r.set_started(true);
             r.set_drawing(true);
             save("rec-draw");
@@ -650,8 +852,8 @@ pub mod tests {
             save("rec-started");
             let row = |text: &str, head, on| crate::SourceRow { text: text.into(), head, on };
             r.set_sources(slint::ModelRc::new(slint::VecModel::from(vec![
-                row("Микрофон", true, false), row("Выключен", false, false), row("По умолчанию", false, true), row("Гарнитура (USB Audio Device) с очень длинным именем", false, false),
-                row("Звук компьютера", true, false), row("Выключен", false, true), row("По умолчанию", false, false), row("Динамики (Realtek Audio)", false, false),
+                row("Микрофон", true, false), row("Выключено", false, false), row("По умолчанию", false, true), row("Гарнитура (USB Audio Device) с очень длинным именем", false, false),
+                row("Звук компьютера", true, false), row("Выключено", false, true), row("По умолчанию", false, false), row("Динамики (Realtek Audio)", false, false),
             ])));
             save("rec-src");
             r.set_sources(Default::default());

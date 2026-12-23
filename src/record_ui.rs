@@ -1,5 +1,5 @@
 //! Запись видео: выделение → панель управления и рамка → движок → файл.
-use crate::{flow, layered::Layered, overlay, tray, RecordPanel, SourceRow, Theme};
+use crate::{flow, layered::{plate, Layered}, overlay, tray, RecordPanel, SourceRow, Theme, Tip};
 use rustshoter::capture::{self, MonitorInfo, Rect};
 use rustshoter::hotkeys::Action;
 use rustshoter::record::audio::{self, Meter};
@@ -13,6 +13,9 @@ use std::time::Duration;
 
 /// Говорит в заглушённый микрофон дольше этого (тиков по 500 мс) — предупредить.
 const LOUD_TICKS: u32 = 2;
+/// Запись короче этого крестик удаляет сразу, длиннее — со второго щелчка в течение `SURE`.
+const ASK_FROM: Duration = Duration::from_secs(5);
+const SURE: Duration = Duration::from_secs(4);
 
 struct Session {
     state: RecState,
@@ -45,6 +48,8 @@ thread_local! {
     static S: RefCell<Option<Session>> = const { RefCell::new(None) };
     /// панель рисования на экране без записи
     static SCREEN: RefCell<Option<RecordPanel>> = const { RefCell::new(None) };
+    /// подсказка у панели: середина кнопки, чья она, и окошко
+    static TIP: RefCell<Option<(f32, Layered)>> = const { RefCell::new(None) };
     static SELECTING: Cell<bool> = const { Cell::new(false) };
     /// остановленные записи, которые ещё дописываются на диск
     static SAVING: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
@@ -65,6 +70,8 @@ fn change(s: &mut Session, f: impl FnOnce(&RecordPanel)) {
     let old = size(&s.panel, k);
     f(&s.panel);
     let new = size(&s.panel, k);
+    // кнопки сдвинулись — подсказка больше не у своей
+    if new != old { hide_tip(); }
     if new.0 <= old.0 && new.1 <= old.1 { return; }
     let pos = s.panel.window().position();
     // панель могли перетащить на другой монитор
@@ -87,6 +94,34 @@ fn hide_from_capture(s: &mut Session) {
     unsafe { SetWindowDisplayAffinity(overlay::hwnd_of(s.panel.window()) as _, WDA_EXCLUDEFROMCAPTURE) };
 }
 
+fn hide_tip() { TIP.with(|t| t.borrow_mut().take()); }
+
+/// Подсказка над панелью, нет места — под ней. `x` — середина кнопки, логические px от левого края панели.
+fn show_tip(p: &RecordPanel, text: &str, x: f32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    if text.is_empty() {
+        // мышь уже на соседней кнопке, и её подсказка новее этой
+        if TIP.with(|t| t.borrow().as_ref().is_some_and(|(at, _)| *at == x)) { hide_tip(); }
+        return;
+    }
+    let (k, pos, h) = (p.window().scale_factor(), p.window().position(), size(p, p.window().scale_factor()).1);
+    let t = p.global::<Theme>();
+    let Some(pm) = plate(text, 12.0, k, [t.get_card(), t.get_line(), t.get_text()].map(crate::editor_ui::rgb)) else { return };
+    let m = capture::monitor_of(overlay::hwnd_of(p.window())).rect;
+    let (tw, th, gap) = (pm.width() as i32, pm.height() as i32, (6.0 * k) as i32);
+    let at = ((pos.x + (x * k) as i32 - tw / 2).min(m.right - tw).max(m.left), if pos.y - gap - th >= m.top { pos.y - gap - th } else { pos.y + h + gap });
+    let Some(l) = Layered::new() else { return };
+    // в записываемой области подсказку, как и саму панель, прячем от захвата
+    let in_video = S.with(|c| c.borrow().as_ref().is_some_and(|s| {
+        let (l, t) = (s.mon.rect.left + s.area.0 as i32, s.mon.rect.top + s.area.1 as i32);
+        inside(Rect { left: l, top: t, right: l + s.area.2 as i32, bottom: t + s.area.3 as i32 }, at, (tw, th))
+    }));
+    // SAFETY: своё окно
+    if in_video { unsafe { SetWindowDisplayAffinity(l.hwnd(), WDA_EXCLUDEFROMCAPTURE) }; }
+    l.show(at.0, at.1, &pm);
+    TIP.with(|t| *t.borrow_mut() = Some((x, l)));
+}
+
 fn say(s: &mut Session, text: &str) {
     if s.panel.get_message() != text { change(s, |p| p.set_message(text.into())); }
 }
@@ -100,7 +135,7 @@ fn source_rows(mic: &Option<String>, sys: &Option<String>) -> (Vec<SourceRow>, V
         let list = audio::devices(!loopback);
         // выбранное отключили — пишется устройство по умолчанию, его и отмечаем
         let cur = cur.as_ref().map(|c| if list.iter().any(|d| d.0 == *c) { c.clone() } else { String::new() });
-        let all = [(None, "Выключен".to_string()), (Some(String::new()), "По умолчанию".to_string())].into_iter().chain(list.into_iter().map(|(id, name)| (Some(id), name)));
+        let all = [(None, "Выключено".to_string()), (Some(String::new()), "По умолчанию".to_string())].into_iter().chain(list.into_iter().map(|(id, name)| (Some(id), name)));
         for (id, name) in all {
             rows.push(SourceRow { text: name.into(), head: false, on: id == cur });
             choices.push(Some((loopback, id)));
@@ -160,7 +195,8 @@ fn state() -> RecState {
 /// Хоткей или кнопка, относящиеся к видео.
 pub fn on_action(a: Action) {
     rustshoter::log::line(&format!("{a:?}"));
-    if a == Action::Draw && matches!(state(), RecState::Idle) { return toggle_screen_draw(); }
+    if a == Action::Esc && (!crate::draw_layer::is_on() || crate::draw_layer::cancel_text()) { return; }
+    if matches!(a, Action::Draw | Action::Esc) && matches!(state(), RecState::Idle) { return toggle_screen_draw(); }
     match next(state(), a) {
         Effect::OpenSelect => { end_session(); select() }
         Effect::Stop => stop(),
@@ -223,6 +259,12 @@ fn new_panel(s: &Settings) -> Option<RecordPanel> {
     crate::settings_ui::dress(panel.global::<Theme>());
     panel.set_draw_ink(slint::Color::from_rgb_u8((s.color >> 16) as u8, (s.color >> 8) as u8, s.color as u8));
     panel.set_draw_fade(s.draw_fade as i32);
+    panel.set_key_record(s.hotkeys.record.as_str().into());
+    panel.set_key_pause(s.hotkeys.pause.as_str().into());
+    panel.set_key_draw(s.hotkeys.draw.as_str().into());
+    panel.on_undo_draw(crate::draw_layer::undo);
+    let w = panel.as_weak();
+    panel.global::<Tip>().on_show(move |text, x| if let Some(p) = w.upgrade() { show_tip(&p, &text, x) });
     let w = panel.as_weak();
     panel.on_draw_changed(move || if let Some(p) = w.upgrade() { draw_changed(&p) });
     let w = panel.as_weak();
@@ -265,6 +307,7 @@ fn toggle_screen_draw() {
 fn screen_draw_off() -> bool {
     let Some(p) = SCREEN.with(|c| c.borrow_mut().take()) else { return false };
     crate::draw_layer::hide();
+    hide_tip();
     let _ = p.hide();
     true
 }
@@ -320,7 +363,11 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
             if hide { hide_from_capture(s); }
             true
         }));
-        if immediately == Some(true) && s.record_immediately { start_recording(); }
+        if immediately != Some(true) { return; }
+        if s.record_immediately { return start_recording(); }
+        // Enter начинает запись, Esc закрывает панель — для этого клавиши должны доходить до неё
+        // SAFETY: своё окно
+        S.with(|c| if let Some(s) = c.borrow().as_ref() { unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(overlay::hwnd_of(s.panel.window()) as _) }; });
     });
 }
 
@@ -423,6 +470,7 @@ fn in_background(f: impl FnOnce() + Send + 'static) {
 /// Закрыть сессию и отдать запись (если шла).
 fn end_session() -> Option<Recording> {
     crate::draw_layer::hide();
+    hide_tip();
     tray::set_recording(false);
     stay_awake(false);
     let mut s = S.with(|c| c.borrow_mut().take())?;
@@ -457,8 +505,16 @@ fn stop() {
     });
 }
 
-/// Крестик: запись выбросить, файла не будет.
+/// Крестик: запись выбросить, файла не будет. Уже есть что терять — только со второго щелчка.
 fn cancel() {
+    let ask = S.with(|c| c.borrow().as_ref().is_some_and(|s| {
+        if s.panel.get_sure() || s.rec.as_ref().is_none_or(|r| r.elapsed() < ASK_FROM) { return false; }
+        s.panel.set_sure(true);
+        let p = s.panel.as_weak();
+        slint::Timer::single_shot(SURE, move || if let Some(p) = p.upgrade() { p.set_sure(false) });
+        true
+    }));
+    if ask { return; }
     if let Some(rec) = end_session() { in_background(move || rec.cancel()); }
 }
 

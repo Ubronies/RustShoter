@@ -56,13 +56,18 @@ pub fn foreground_is_fullscreen(m: &MonitorInfo) -> bool {
 /// Горячая клавиша (или пункт трея) сработала.
 pub fn on_action(a: Action) {
     // повторный PrtScr, пока открыт оверлей или идёт прокрутка, игнорируем
-    if overlay::is_open() || crate::scroll_ui::is_busy() { return; }
+    if overlay::is_open() {
+        // рисование под оверлеем забирает Esc себе — отдаём его оверлею
+        if a == Action::Esc { overlay::escape(); }
+        return;
+    }
+    if crate::scroll_ui::is_busy() { return; }
     let mode = match a {
         Action::Region => overlay::Mode::Region,
         Action::Window => overlay::Mode::Window,
         Action::Monitor => overlay::Mode::Monitor,
         Action::Desktop => overlay::Mode::Desktop,
-        Action::Record | Action::Pause | Action::Draw => return crate::record_ui::on_action(a),
+        Action::Record | Action::Pause | Action::Draw | Action::Esc => return crate::record_ui::on_action(a),
         Action::Scroll => return crate::scroll_ui::start(),
     };
     let s = settings();
@@ -70,8 +75,9 @@ pub fn on_action(a: Action) {
     rustshoter::log::line(&format!("{a:?}: монитор под курсором {} {:?}", mon.device, mon.rect));
     if s.silent || (s.silent_auto_fullscreen && foreground_is_fullscreen(&mon)) {
         // тихо: ни окон, ни уведомлений — игра не сворачивается
+        let title = capture::foreground_window_rect().map(|f| f.1).unwrap_or_default();
         let shot = if matches!(mode, overlay::Mode::Desktop) { capture::grab_all(s.show_cursor) } else { capture::grab_monitor(&mon, s.show_cursor) };
-        let r = shot.and_then(|shot| { crate::history_ui::remember(&shot.image); output::deliver(&shot.image, &s, "") });
+        let r = shot.and_then(|shot| { crate::history_ui::remember(&shot.image); output::deliver(&shot.image, &s, &title) });
         if let Err(e) = r { rustshoter::log::line(&format!("тихий снимок: {e}")); }
         return;
     }
@@ -81,8 +87,9 @@ pub fn on_action(a: Action) {
             let mut s = settings();
             s.always_editor ^= flip;
             if region && s.remember_area {
-                // монитор кадра — тот, что начинается в его начале
-                if let Some(m) = capture::monitors().into_iter().find(|m| (m.rect.left, m.rect.top) == shot.origin) {
+                // монитор кадра — тот, что начинается в его начале; снимок всех экранов («Все экраны» в меню) в него не влезет
+                let fits = |m: &MonitorInfo| rect.0 + rect.2 <= m.rect.width() as u32 && rect.1 + rect.3 <= m.rect.height() as u32;
+                if let Some(m) = capture::monitors().into_iter().find(|m| (m.rect.left, m.rect.top) == shot.origin && fits(m)) {
                     update(|s| s.last_area = Some(Area { monitor: m.device, x: rect.0 as i32, y: rect.1 as i32, w: rect.2, h: rect.3 }));
                 }
             }

@@ -32,6 +32,7 @@ thread_local! {
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 
+use rustshoter::settings::TrayClick;
 use rustshoter::winsys::wide;
 
 fn put(dst: &mut [u16], s: &str) {
@@ -90,6 +91,7 @@ pub fn wait_gone() {
 
 /// Показывать ли в меню «Установить в систему».
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
+pub fn can_install() -> bool { CAN_INSTALL.with(Cell::get) }
 
 /// Пункты для показа: номер, текст, сочетание, включён ли («Тихий режим», идёт запись); номер 0 — черта.
 /// `full` — всё меню, иначе только способы съёмки, то есть всё до первой черты.
@@ -98,7 +100,7 @@ pub fn rows(full: bool) -> Vec<(usize, String, String, bool)> {
     let recording = RECORDING.with(Cell::get);
     MENU.iter()
         .take_while(|(id, ..)| full || *id != 0)
-        .filter(|(_, _, cmd, _)| *cmd != Some(TrayCmd::Install) || CAN_INSTALL.with(Cell::get))
+        .filter(|(_, _, cmd, _)| *cmd != Some(TrayCmd::Install) || can_install())
         .map(|&(id, text, cmd, key)| {
             // во время записи тот же пункт её останавливает — и называется так
             let stop = cmd == Some(TrayCmd::Video) && recording;
@@ -160,12 +162,15 @@ pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
     }
 }
 
-/// Галочка «Тихий режим» в меню.
-pub fn set_silent(on: bool) { SILENT.with(|s| s.set(on)); }
+/// Тихий режим: галочка в меню, луна и подпись у значка — иначе PrtScr кажется сломанным.
+pub fn set_silent(on: bool) { if SILENT.with(|s| s.replace(on)) != on { redraw_icon(); } }
 
 /// Идёт запись видео — в значке трея загорается красная точка.
 pub fn set_recording(on: bool) {
-    if RECORDING.with(|r| r.replace(on)) == on { return; }
+    if RECORDING.with(|r| r.replace(on)) != on { redraw_icon(); }
+}
+
+fn redraw_icon() {
     let h = WND.with(Cell::get);
     // SAFETY: окно-невидимка наше, значок уже добавлен
     if !h.is_null() { unsafe { set_icon(h, NIM_MODIFY) }; }
@@ -184,11 +189,12 @@ unsafe fn set_icon(h: HWND, op: u32) {
     let mut d = data(h);
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    // id из build.rs: 2/3 — белый/чёрный, 4/5 — они же с красной точкой записи
-    let id: usize = if light_taskbar() { 3 } else { 2 } + if RECORDING.with(Cell::get) { 2 } else { 0 };
+    // id из build.rs: 2/3 — белый/чёрный, 4/5 — они же с красной точкой записи, 6/7 — с луной тихого режима
+    let (add, tip) = if RECORDING.with(Cell::get) { (2, "RustShoter: идёт запись") } else if SILENT.with(Cell::get) { (4, "RustShoter: тихий режим") } else { (0, "RustShoter") };
+    let id: usize = if light_taskbar() { 3 } else { 2 } + add;
     // SAFETY: иконки положены в ресурсы build.rs; размер — как у значков трея
     d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), id as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
-    put(&mut d.szTip, "RustShoter");
+    put(&mut d.szTip, tip);
     unsafe {
         // при входе в Windows панель задач бывает ещё занята — значок добавим чуть позже
         if Shell_NotifyIconW(op, &d) == 0 && op == NIM_ADD { SetTimer(h, 1, 2000, None); }
@@ -254,10 +260,10 @@ fn high_contrast() -> bool {
     }
 }
 
-unsafe fn system_menu(h: HWND) {
+unsafe fn system_menu(h: HWND, full: bool) {
     unsafe {
         let m = CreatePopupMenu();
-        for (id, text, key, on) in rows(true) {
+        for (id, text, key, on) in rows(full) {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
             // после таба — сочетание справа
             let t = wide(&if key.is_empty() { text } else { format!("{text}\t{key}") });
@@ -278,8 +284,9 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_SHOW => send(TrayCmd::Settings),
         WM_EXIT => send(TrayCmd::Quit),
         WM_TRAY => match l as u32 {
+            WM_LBUTTONUP if high_contrast() && crate::flow::settings().tray_click == TrayClick::ShowPanel => unsafe { system_menu(h, false) },
             WM_LBUTTONUP => send(TrayCmd::Click),
-            WM_RBUTTONUP => if high_contrast() { unsafe { system_menu(h) } } else { send(TrayCmd::Menu) },
+            WM_RBUTTONUP => if high_contrast() { unsafe { system_menu(h, true) } } else { send(TrayCmd::Menu) },
             // NIN_BALLOONUSERCLICK
             0x405 => if let Some(f) = TOAST_FILE.with(|f| f.borrow_mut().take()) { crate::actions::show_in_folder(&f); },
             _ => {}

@@ -3,8 +3,10 @@ use crate::{editor_ui, flow, overlay, settings_ui, HistoryWindow, Theme};
 use image::RgbaImage;
 use rustshoter::{capture, history, output};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 
 thread_local! {
     static WIN: RefCell<Option<HistoryWindow>> = const { RefCell::new(None) };
@@ -31,7 +33,7 @@ pub fn remember(img: &RgbaImage) {
     });
 }
 
-thread_local! { static GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+thread_local! { static GEN: Cell<u32> = const { Cell::new(0) }; }
 
 /// Миниатюры читаются в фоне; ответ устаревшей загрузки (пришёл после более новой) отбрасывается.
 fn reload() {
@@ -58,6 +60,20 @@ fn load(i: i32) -> Option<RgbaImage> {
     let p = PATHS.with(|p| p.borrow().get(i as usize).cloned())?;
     image::open(p).ok().map(|i| i.to_rgba8())
 }
+
+/// Ответ у снимка (`copied` — его номер) или строкой сверху; через две секунды пропадает.
+fn say(w: &HistoryWindow, copied: i32, status: &str) {
+    thread_local! { static CLEAR: slint::Timer = slint::Timer::default(); }
+    w.set_copied(copied);
+    w.set_status(status.into());
+    let ww = w.as_weak();
+    // таймер один: новый ответ живёт свои две секунды
+    CLEAR.with(|t| t.start(slint::TimerMode::SingleShot, Duration::from_secs(if status.is_empty() { 2 } else { 6 }), move || {
+        if let Some(w) = ww.upgrade() { w.set_copied(-1); w.set_status("".into()); }
+    }));
+}
+
+const GONE: &str = "Снимок не открылся: файл удалён или повреждён";
 
 /// Поместить `img` по центру кадра; больше кадра — уменьшить. Возвращает прямоугольник картинки.
 fn place(frame: &mut RgbaImage, img: &RgbaImage) -> (u32, u32, u32, u32) {
@@ -94,25 +110,32 @@ pub fn show() {
         let ww = w.as_weak();
         w.on_close_clicked(move || if let Some(w) = ww.upgrade() { let _ = w.hide(); });
         let ww = w.as_weak();
+        let last = Cell::new((-1, Instant::now()));
         w.on_copy(move |i| {
             let Some(w) = ww.upgrade() else { return };
-            let msg = match load(i).map(|img| output::to_clipboard(&img)) {
-                Some(Ok(())) => "Скопировано в буфер обмена".to_string(),
-                Some(Err(e)) => e,
-                None => "Файл не открылся".to_string(),
-            };
-            w.set_status(msg.as_str().into());
-            let ww = w.as_weak();
-            slint::Timer::single_shot(std::time::Duration::from_secs(2), move || {
-                if let Some(w) = ww.upgrade() { if w.get_status() == msg.as_str() { w.set_status("".into()); } }
-            });
+            // второй щелчок двойного: снимок уже в буфере
+            let (was, at) = last.replace((i, Instant::now()));
+            // SAFETY: без аргументов
+            if was == i && at.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128 { return; }
+            match load(i).map(|img| output::to_clipboard(&img)) {
+                Some(Ok(())) => say(&w, i, ""),
+                Some(Err(e)) => say(&w, -1, &e),
+                None => say(&w, -1, GONE),
+            }
+        });
+        let ww = w.as_weak();
+        w.on_remove(move |i| {
+            let (Some(w), Some(p)) = (ww.upgrade(), PATHS.with(|p| p.borrow().get(i as usize).cloned())) else { return };
+            if crate::actions::recycle(&p) { say(&w, -1, "Снимок в корзине"); } else { say(&w, -1, "Снимок не удалился: файл занят другой программой"); }
+            reload();
         });
         let ww = w.as_weak();
         w.on_edit(move |i| {
-            let (Some(w), Some(img)) = (ww.upgrade(), load(i)) else { return };
+            let Some(w) = ww.upgrade() else { return };
+            let Some(img) = load(i) else { return say(&w, -1, GONE) };
             let _ = w.hide();
             // окно истории успевает исчезнуть с экрана до снимка подложки
-            slint::Timer::single_shot(std::time::Duration::from_millis(200), move || edit(img));
+            slint::Timer::single_shot(Duration::from_millis(200), move || edit(img));
         });
         w.on_open_folder(|| {
             let d = history::dir();
@@ -125,6 +148,9 @@ pub fn show() {
     let Some(w) = w else { return };
     settings_ui::dress(w.global::<Theme>());
     w.set_status("".into());
+    w.set_copied(-1);
+    w.set_focus_at(-1);
+    w.set_hotkey(flow::settings().hotkeys.region.replace('+', " + ").into());
     reload();
     crate::frame::show(&w, SIZE);
 }
@@ -155,5 +181,31 @@ mod tests {
         let one = crate::test_ui::render(940, 620);
         assert!(one.iter().any(|p| p[0] > 200 && p[1] < 50 && p[2] < 50), "миниатюра нарисована");
         assert_ne!(empty, one);
+    }
+
+    #[test]
+    fn keyboard_edits_and_removes() {
+        use slint::platform::{Key, WindowEvent};
+        crate::test_ui::init();
+        let w = HistoryWindow::new().unwrap();
+        w.window().set_size(slint::PhysicalSize::new(940, 620));
+        w.show().unwrap();
+        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (a, b, c) = (log.clone(), log.clone(), log.clone());
+        w.on_edit(move |i| a.borrow_mut().push(("правка", i)));
+        w.on_remove(move |i| b.borrow_mut().push(("корзина", i)));
+        w.on_copy(move |i| c.borrow_mut().push(("буфер", i)));
+        let shots = |n: usize| { w.set_shots(ModelRc::new(VecModel::from(vec![to_slint(&RgbaImage::new(4, 4)); n]))); crate::test_ui::render(940, 620); };
+        shots(3);
+        w.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let tap = |k: Key| for e in [WindowEvent::KeyPressed { text: k.into() }, WindowEvent::KeyReleased { text: k.into() }] { w.window().dispatch_event(e); };
+        // «Открыть папку» и три снимка
+        for _ in 0..4 { tap(Key::Tab); }
+        tap(Key::F2);
+        tap(Key::Delete);
+        // список перечитан без последнего: клавиатура у нового последнего
+        shots(2);
+        tap(Key::Return);
+        assert_eq!(*log.borrow(), [("правка", 2), ("корзина", 2), ("буфер", 1)]);
     }
 }

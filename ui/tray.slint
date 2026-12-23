@@ -12,11 +12,10 @@ component Item inherits Rectangle {
     callback picked();
     callback hovered(bool);
     callback key(KeyEvent) -> EventResult;
-    property <bool> quit: item.id == 8;
     property <bool> stop: item.id == 2 && item.on;
     height: 36px;
     border-radius: Theme.radius-control;
-    background: !current ? transparent : quit ? Theme.red.with-alpha(0.14) : ta.pressed ? Theme.subtle-pressed : Theme.subtle;
+    background: !current ? transparent : ta.pressed ? Theme.subtle-pressed : Theme.subtle;
     accessible-role: button; accessible-label: item.title;
     accessible-checkable: item.id == 4; accessible-checked: item.on;
     accessible-action-default => { root.picked(); }
@@ -30,10 +29,10 @@ component Item inherits Rectangle {
                 : root.item.id == 24 ? StudioIcons.screens : root.item.id == 16 ? StudioIcons.scroll : root.stop ? StudioIcons.stop
                 : root.item.id == 2 ? StudioIcons.video : root.item.id == 15 ? StudioIcons.pen : root.item.id == 4 ? StudioIcons.moon
                 : root.item.id == 3 ? StudioIcons.history : root.item.id == 5 ? StudioIcons.settings : root.item.id == 9 ? StudioIcons.download : StudioIcons.power;
-            tint: root.quit || root.stop ? Theme.red : Theme.secondary;
+            tint: root.stop ? Theme.red : Theme.secondary;
         }
         Text {
-            text: root.item.title; color: root.quit ? Theme.red : Theme.text;
+            text: root.item.title; color: Theme.text;
             font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 1;
         }
         Keycaps { keys: root.item.keys; }
