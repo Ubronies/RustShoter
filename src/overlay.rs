@@ -54,10 +54,11 @@ pub fn hwnd_of(w: &slint::Window) -> isize {
     }).unwrap_or(0)
 }
 
-/// Выключить окну анимацию появления/скрытия (DWM).
-fn no_transitions(ui: &Overlay) {
+/// Выключить окну анимацию появления/скрытия (DWM) и дать ему свой крестик-прицел.
+fn tune(ui: &Overlay) {
     let h = hwnd_of(ui.window());
     if h == 0 { return; }
+    crate::cross::watch(h);
     let on: i32 = 1;
     // SAFETY: hwnd живой (окно winit), атрибут — BOOL, 4 байта
     unsafe {
@@ -76,7 +77,7 @@ fn window() -> Overlay {
     // окно winit появляется только после запуска цикла событий — анимацию выключаем чуть позже
     let weak = ui.as_weak();
     slint::Timer::single_shot(std::time::Duration::from_millis(100), move || {
-        if let Some(ui) = weak.upgrade() { no_transitions(&ui); let _ = ui.hide(); }
+        if let Some(ui) = weak.upgrade() { tune(&ui); let _ = ui.hide(); }
     });
     WIN.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
     ui
@@ -230,7 +231,7 @@ pub fn prepare(shot: &Shot) -> Overlay {
 pub fn reveal(ui: &Overlay) {
     rustshoter::winsys::close_start();
     if let Err(e) = ui.show() { crate::tray::toast("RustShoter", &format!("Оверлей не открылся: {e}")); }
-    no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
+    tune(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
     let hwnd = hwnd_of(ui.window());
     // клавишу съел наш хук, и Windows сама окно не активирует; право на это дало пустое нажатие из хука
     // SAFETY: hwnd — наше живое окно
@@ -238,6 +239,8 @@ pub fn reveal(ui: &Overlay) {
     let weak = ui.as_weak();
     ignore_esc();
     ESC.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || {
+        // Slint ставит курсор позже, чем приходит движение мыши: остановись она сразу — остался бы системный крестик
+        crate::cross::fix(hwnd as _);
         // SAFETY: просто чтение состояния клавиши
         let down = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0;
         let pressed = down && !ESC_HELD.with(|h| h.replace(down));

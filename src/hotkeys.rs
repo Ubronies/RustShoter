@@ -76,6 +76,8 @@ type Handler = Box<dyn Fn(Action) + Send + Sync>;
 static WORKER: OnceLock<Worker> = OnceLock::new();
 static HANDLER: OnceLock<Handler> = OnceLock::new();
 const WM_JOB: u32 = WM_APP + 10;
+/// У сочетаний номера с единицы, по порядку.
+const ESC_ID: i32 = 100;
 
 thread_local! {
     static REGISTERED: RefCell<Vec<(i32, Action)>> = const { RefCell::new(Vec::new()) };
@@ -252,15 +254,19 @@ pub fn register_all(h: &Hotkeys) -> Vec<(Action, Result<(), String>)> {
             COMBOS.with(|cs| cs.borrow_mut().push((c, a)));
             // запасной путь, когда хук не видит клавиш (окно с правами выше наших). Не дали — сочетание
             // всё равно ловит хук, он стоит раньше чужих регистраций
-            // SAFETY: NULL-окно — WM_HOTKEY придёт в очередь этого потока
-            if unsafe { RegisterHotKey(std::ptr::null_mut(), id, c.mods | MOD_NOREPEAT, c.vk) } != 0 {
-                REGISTERED.with(|r| r.borrow_mut().push((id, a)));
-            }
+            register(id, c, a);
             (a, Ok(()))
         }).collect();
         rehook_keyboard();
         r
     })
+}
+
+fn register(id: i32, c: Combo, a: Action) {
+    // SAFETY: NULL-окно — WM_HOTKEY придёт в очередь этого потока
+    if unsafe { RegisterHotKey(std::ptr::null_mut(), id, c.mods | MOD_NOREPEAT, c.vk) } != 0 {
+        REGISTERED.with(|r| r.borrow_mut().push((id, a)));
+    }
 }
 
 fn unregister_here() {
@@ -279,11 +285,17 @@ pub fn unregister_all() { on_worker(unregister_here); }
 pub fn catch_esc(on: bool) {
     if WORKER.get().is_none() { return; } // в тестах потока нет
     on_worker(move || {
+        let esc = Combo { mods: 0, vk: VK_ESCAPE as u32 };
         COMBOS.with(|c| {
             let mut c = c.borrow_mut();
             c.retain(|(_, a)| *a != Action::Esc);
-            if on { c.push((Combo { mods: 0, vk: VK_ESCAPE as u32 }, Action::Esc)); }
+            if on { c.push((esc, Action::Esc)); }
         });
+        // хук временами клавишу не видит (рядом чужие хуки), поэтому и здесь нужен запасной путь
+        REGISTERED.with(|r| r.borrow_mut().retain(|(_, a)| *a != Action::Esc));
+        // SAFETY: id только наш; не зарегистрирован — вызов ничего не делает
+        unsafe { UnregisterHotKey(std::ptr::null_mut(), ESC_ID) };
+        if on { register(ESC_ID, esc, Action::Esc); }
         rehook_keyboard();
     });
 }
@@ -461,6 +473,24 @@ mod tests {
         unregister_all();
         assert_eq!(HITS.load(Ordering::SeqCst), 1, "снимок сработал ровно один раз");
         assert_eq!(FOREIGN.load(Ordering::SeqCst), 0, "чужой хук клавишу не увидел");
+    }
+
+    #[test]
+    fn esc_has_second_way_while_drawing() {
+        let _g = SERIAL.lock().unwrap();
+        start(|_| {});
+        // занять Esc со своего потока получается, только если он свободен
+        let free = || unsafe {
+            let ok = RegisterHotKey(std::ptr::null_mut(), 1, MOD_NOREPEAT, VK_ESCAPE as u32) != 0;
+            if ok { UnregisterHotKey(std::ptr::null_mut(), 1); }
+            ok
+        };
+        assert!(free(), "Esc занят другой программой");
+        catch_esc(true);
+        assert!(!free(), "пока рисуют, Esc зарегистрирован в Windows");
+        catch_esc(true);
+        catch_esc(false);
+        assert!(free(), "рисовать закончили — Esc снова у всех");
     }
 
     #[test]

@@ -129,8 +129,8 @@ impl Layer {
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_SETCURSOR {
         // крестик — всегда, даже пока состояние занято; TRUE — система стрелку поверх не ставит
-        // SAFETY: системный курсор
-        unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_CROSS)) };
+        // SAFETY: курсор живёт до конца программы
+        unsafe { SetCursor(crate::cross::cursor(h)) };
         return 1;
     }
     let p = Pt { x: (l & 0xffff) as i16 as f32, y: ((l >> 16) & 0xffff) as i16 as f32 };

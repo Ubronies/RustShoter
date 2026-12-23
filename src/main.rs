@@ -6,6 +6,7 @@ mod tray;
 mod tray_panel;
 mod frame;
 mod overlay;
+mod cross;
 mod install;
 mod actions;
 mod editor_ui;
