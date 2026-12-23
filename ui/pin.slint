@@ -26,7 +26,7 @@ export component Pin inherits Window {
         visible: ta.has-hover || x.has-hover;
         x: parent.width - self.width - 6px; y: 6px; width: 28px; height: 28px;
         border-radius: Theme.radius-control;
-        background: x.has-hover ? Theme.close-hover : #000000a6;
+        background: x.has-hover ? Theme.close-hover.with-alpha(x.pressed ? 0.8 : 1) : #000000a6;
         accessible-role: button; accessible-label: "Закрыть";
         accessible-action-default => { root.dismiss(); }
         Text { text: "\u{E711}"; font-family: Theme.icons; font-size: 12px; color: white; }

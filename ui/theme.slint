@@ -16,9 +16,10 @@ export global Theme {
     // текст и акцент (на обеих поверхностях контраст не ниже 4.5:1)
     out property <color> text: dark ? #f0f1f2 : #1c1f23;
     out property <color> secondary: dark ? #a6abb1 : #626870;
-    out property <color> accent: dark ? #6fb3d9 : #1f6a96;
-    out property <color> accent-hover: dark ? #8ac5e6 : #185678;
+    out property <color> accent: dark ? #4cc2ff : #005fb8; // он же — деталь значков в ui/icons
+    out property <color> accent-hover: dark ? #74d0ff : #1a6fc0;
     out property <color> on-accent: dark ? #10202b : #ffffff;
+    out property <color> accent-pressed: on-accent.with-alpha(0.18); // поверх синей кнопки, пока она нажата
     out property <color> orange: dark ? #e8a55a : #a85400; // предупреждения
     out property <color> red: dark ? #ff9089 : #c0362c; // запись, ошибки, выход
     out property <color> close-hover: #c42b1c; // крестик окна под мышью, как в Windows

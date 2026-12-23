@@ -29,14 +29,13 @@ component Item inherits Rectangle {
                 : root.item.id == 24 ? StudioIcons.screens : root.item.id == 16 ? StudioIcons.scroll : root.stop ? StudioIcons.stop
                 : root.item.id == 2 ? StudioIcons.video : root.item.id == 15 ? StudioIcons.pen : root.item.id == 4 ? StudioIcons.moon
                 : root.item.id == 3 ? StudioIcons.history : root.item.id == 5 ? StudioIcons.settings : root.item.id == 9 ? StudioIcons.download : StudioIcons.power;
-            tint: root.stop ? Theme.red : Theme.secondary;
         }
         Text {
             text: root.item.title; color: Theme.text;
             font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 1;
         }
         Keycaps { keys: root.item.keys; }
-        if root.item.id == 4: VerticalLayout { alignment: center; Toggle { on: root.item.on; toggled => { root.picked(); } } }
+        if root.item.id == 4: VerticalLayout { alignment: center; Toggle { on: root.item.on; hot: ta.has-hover; down: ta.pressed; toggled => { root.picked(); } } }
     }
     ta := TouchArea { clicked => { root.picked(); } changed has-hover => { root.hovered(self.has-hover); } }
     fs := FocusScope { focus-on-click: false; key-pressed(ev) => { root.key(ev) } }

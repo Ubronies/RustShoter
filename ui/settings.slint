@@ -113,13 +113,13 @@ component NavItem inherits Rectangle {
     callback clicked();
     height: 38px;
     border-radius: Theme.radius-control;
-    background: selected ? Theme.card : t.has-hover ? Theme.subtle : transparent;
+    background: selected ? Theme.card : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
     accessible-role: tab; accessible-label: text; accessible-item-selected: selected;
     accessible-action-default => { root.clicked(); }
     HorizontalLayout {
         padding-left: 12px;
         spacing: 12px;
-        Icon { source: root.icon; tint: root.selected ? Theme.accent : Theme.secondary; }
+        Icon { source: root.icon; }
         Label { text: root.text; color: root.selected ? Theme.text : Theme.secondary; }
     }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -134,12 +134,19 @@ component Row inherits Rectangle {
     in property <bool> bad;
     in property <bool> first;
     in property <bool> tappable;
+    out property <bool> hot-row: tap.has-hover;
+    out property <bool> down-row: tap.pressed;
     callback tapped();
     // Slint не растит строку под перенесённый текст: меряем сами по настоящей ширине колонки
     min-height: max(44px, tl.preferred-height + (root.hint != "" ? m.preferred-height : 0px) + 9px);
     m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
     if !first: Rectangle { y: 0; height: Theme.hair; background: Theme.line; }
-    if tappable: TouchArea { mouse-cursor: pointer; clicked => { root.tapped(); } }
+    Rectangle {
+        x: -10px; y: 2px; width: parent.width + 20px; height: parent.height - 3px;
+        border-radius: Theme.radius-control;
+        background: tap.pressed ? Theme.subtle-pressed : tap.has-hover ? Theme.subtle : transparent;
+    }
+    tap := TouchArea { enabled: root.tappable; mouse-cursor: pointer; clicked => { root.tapped(); } }
     HorizontalLayout {
         spacing: 16px;
         tc := VerticalLayout {
@@ -161,7 +168,7 @@ component ToggleRow inherits Row {
     HorizontalLayout {
         spacing: 12px;
         @children
-        VerticalLayout { alignment: center; Toggle { label: root.title; on: root.on; toggled(v) => { root.toggled(v); } } }
+        VerticalLayout { alignment: center; Toggle { label: root.title; on: root.on; hot: root.hot-row; down: root.down-row; toggled(v) => { root.toggled(v); } } }
     }
 }
 
@@ -186,7 +193,7 @@ component KeyButton inherits Rectangle {
     width: 26px;
     height: 30px;
     border-radius: Theme.radius-control;
-    background: ta.has-hover ? Theme.subtle-pressed : transparent;
+    background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.subtle : transparent;
     accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
     Text { text: root.glyph; font-family: Theme.icons; font-size: 12px; color: Theme.secondary; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -237,7 +244,7 @@ component HotkeyRow inherits Row {
                     color: root.recording ? Theme.accent : Theme.secondary;
                     font-family: Theme.font; font-size: Theme.small;
                 }
-                caps := Keycaps { x: parent.width - self.width; width: self.preferred-width; visible: !root.recording; keys: root.info.keys; }
+                caps := Keycaps { x: parent.width - self.width; width: self.preferred-width; visible: !root.recording; opacity: t.pressed ? 0.6 : 1; keys: root.info.keys; }
                 fs := FocusScope {
                     focus-on-click: false;
                     key-pressed(ev) => {

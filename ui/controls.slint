@@ -54,11 +54,11 @@ export component Heading inherits Text {
     font-weight: 600;
 }
 
-// Одноцветный значок; в раскладке встаёт по центру строки.
+// Значок; в раскладке встаёт по центру строки. С tint — одноцветный.
 export component Icon inherits Rectangle {
     in property <image> source;
     in property <length> size: 18px;
-    in property <brush> tint: Theme.text;
+    in property <brush> tint: transparent;
     width: size;
     min-height: size;
     Image { width: root.size; height: root.size; source: root.source; colorize: root.tint; }
@@ -80,7 +80,7 @@ component CaptionButton inherits Rectangle {
     in property <bool> danger;
     callback clicked();
     width: 46px;
-    background: !ta.has-hover ? transparent : danger ? Theme.close-hover : Theme.subtle;
+    background: !ta.has-hover ? transparent : danger ? Theme.close-hover.with-alpha(ta.pressed ? 0.8 : 1) : ta.pressed ? Theme.subtle-pressed : Theme.subtle;
     accessible-role: button; accessible-label: label;
     accessible-action-default => { root.clicked(); }
     Text { text: root.glyph; font-family: Theme.icons; font-size: 10px; color: root.danger && ta.has-hover ? white : Theme.text; }
@@ -137,6 +137,9 @@ export component Toggle inherits Rectangle {
     in property <bool> on;
     in property <bool> enabled: true;
     in property <string> label;
+    // мышь ловит вся строка вокруг и сообщает сюда: над ней и нажата
+    in property <bool> hot;
+    in property <bool> down;
     callback toggled(bool);
     function flip() { root.toggled(!root.on); }
     width: 38px;
@@ -154,14 +157,13 @@ export component Toggle inherits Rectangle {
     accessible-enabled: enabled;
     accessible-action-default => { root.flip(); }
     Rectangle {
-        width: area.has-hover ? 12px : 10px;
+        width: root.down ? 14px : root.hot ? 12px : 10px;
         height: self.width;
         x: (root.on ? root.width - 10px : 10px) - self.width / 2;
         border-radius: self.width / 2;
         background: root.on ? Theme.on-accent : Theme.secondary;
         animate x, width { duration: Theme.quick; easing: ease-out; }
     }
-    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.flip(); } }
     key := Press { enabled: root.enabled; activate => { root.flip(); } }
     FocusRing { show: key.has-focus; x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 13px; }
 }
@@ -187,7 +189,7 @@ export component Button inherits Rectangle {
     accessible-action-default => { if root.enabled { root.clicked(); } }
     Rectangle {
         border-radius: parent.border-radius;
-        background: area.pressed ? Theme.subtle-pressed : area.has-hover && !root.primary ? Theme.subtle : transparent;
+        background: area.pressed ? (root.primary ? Theme.accent-pressed : Theme.subtle-pressed) : area.has-hover && !root.primary ? Theme.subtle : transparent;
     }
     bt := Text {
         text: root.text;
@@ -210,6 +212,7 @@ export component Link inherits Rectangle {
     accessible-action-default => { if root.enabled { root.clicked(); } }
     lt := Text {
         text: root.text;
+        opacity: area.pressed ? 0.6 : 1;
         color: !root.enabled ? Theme.secondary : area.has-hover ? Theme.accent-hover : Theme.accent;
         font-family: Theme.font;
         font-size: Theme.small;
@@ -237,21 +240,27 @@ export component Slider inherits Rectangle {
     Rectangle { height: 4px; border-radius: 2px; background: Theme.line; }
     Rectangle { x: 0; width: 8px + (parent.width - 16px) * root.share; height: 4px; border-radius: 2px; background: Theme.accent; }
     Rectangle {
-        x: (parent.width - 16px) * root.share;
-        width: 16px; height: 16px; border-radius: 8px;
+        x: (parent.width - 16px) * root.share + 8px - self.width / 2;
+        width: area.pressed ? 20px : 16px; height: self.width; border-radius: self.width / 2;
         background: area.has-hover ? Theme.accent-hover : Theme.accent;
     }
     area := TouchArea {
         mouse-cursor: pointer;
+        // взяли за край кружка — он не прыгает серединой под мышь
+        property <length> grip;
         function pick(x: length) {
             let v = round(root.minimum + clamp((x - 8px) / (root.width - 16px), 0, 1) * (root.maximum - root.minimum));
             if v != root.value { root.moved(v); }
         }
         pointer-event(e) => {
-            if e.kind == PointerEventKind.down { self.pick(self.mouse-x); }
+            if e.kind == PointerEventKind.down {
+                let off = self.mouse-x - 8px - (root.width - 16px) * root.share;
+                self.grip = abs(off / 1px) <= 8 ? off : 0px;
+                self.pick(self.mouse-x - self.grip);
+            }
             if e.kind == PointerEventKind.up { root.released(root.value); }
         }
-        moved => { if self.pressed { self.pick(self.mouse-x); } }
+        moved => { if self.pressed { self.pick(self.mouse-x - self.grip); } }
     }
     key := FocusScope {
         focus-on-click: false;
@@ -290,7 +299,7 @@ export component ComboBox inherits Rectangle {
     accessible-label: label;
     accessible-value: cur.text;
     accessible-action-default => { popup.show(); }
-    Rectangle { border-radius: parent.border-radius; background: area.has-hover ? Theme.subtle : transparent; }
+    Rectangle { border-radius: parent.border-radius; background: area.pressed ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : transparent; }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 11px;
@@ -352,7 +361,7 @@ export component ComboBox inherits Rectangle {
             for option[i] in root.options: Rectangle {
                 height: 30px;
                 border-radius: 4px;
-                background: keys.at == i ? Theme.subtle : transparent;
+                background: oa.pressed ? Theme.subtle-pressed : keys.at == i ? Theme.subtle : transparent;
                 accessible-role: list-item;
                 accessible-label: option;
                 accessible-item-selected: i == root.selected;
@@ -367,7 +376,7 @@ export component ComboBox inherits Rectangle {
                     font-size: Theme.small;
                     overflow: elide;
                 }
-                TouchArea { mouse-cursor: pointer; changed has-hover => { if self.has-hover { keys.at = i; } } clicked => { if i != root.selected { root.chosen(i); } } }
+                oa := TouchArea { mouse-cursor: pointer; changed has-hover => { if self.has-hover { keys.at = i; } } clicked => { if i != root.selected { root.chosen(i); } } }
             }
         }
     }

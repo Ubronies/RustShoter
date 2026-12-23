@@ -22,13 +22,14 @@ component RecButton inherits Rectangle {
     in property <bool> checked;
     // залита красным: следующий щелчок удалит запись
     in property <bool> danger;
-    in property <brush> tint: Theme.text;
     callback clicked();
     width: 36px;
     height: 36px;
     border-radius: Theme.radius-control;
-    background: danger ? Theme.red : checked ? Theme.accent : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
-    Image { source: root.icon; width: 20px; height: 20px; colorize: root.checked || root.danger ? Theme.on-accent : root.tint; }
+    background: danger ? Theme.red : checked ? Theme.accent : t.has-hover ? Theme.subtle : transparent;
+    // нажатие видно сразу, поэтому отдельным слоем без анимации
+    Rectangle { border-radius: parent.border-radius; background: !t.pressed ? transparent : root.checked || root.danger ? Theme.accent-pressed : Theme.subtle-pressed; }
+    Image { source: root.icon; width: 20px; height: 20px; colorize: root.checked || root.danger ? Theme.on-accent : transparent; }
     @children
     animate background { duration: Theme.quick; }
     accessible-role: button; accessible-label: tip; accessible-checked: checked;
@@ -47,7 +48,7 @@ component Fold inherits Rectangle {
     width: 24px;
     height: 36px;
     border-radius: Theme.radius-control;
-    background: open ? Theme.accent.with-alpha(0.15) : ft.has-hover ? Theme.subtle : transparent;
+    background: open ? Theme.accent.with-alpha(ft.pressed ? 0.3 : 0.15) : ft.pressed ? Theme.subtle-pressed : ft.has-hover ? Theme.subtle : transparent;
     accessible-role: button; accessible-label: tip; accessible-expanded: open;
     accessible-action-default => { root.clicked(); }
     Text { text: root.glyph; font-family: Theme.icons; font-size: 10px; color: Theme.secondary; }
@@ -74,7 +75,7 @@ component Meter inherits Rectangle {
     in property <float> value;
     in property <string> label;
     width: 58px; height: 36px;
-    Image { x: 0; width: 18px; height: 18px; source: root.icon; colorize: Theme.secondary; }
+    Image { x: 0; width: 18px; height: 18px; source: root.icon; }
     Level { x: 22px; width: 36px; height: 4px; value: root.value; label: root.label; }
     Hover { tip: root.label; }
 }
@@ -99,7 +100,7 @@ component SourceItem inherits Rectangle {
     callback clicked();
     height: 28px;
     border-radius: Theme.radius-control;
-    background: !item.head && st.has-hover ? Theme.subtle : transparent;
+    background: item.head ? transparent : st.pressed ? Theme.subtle-pressed : st.has-hover ? Theme.subtle : transparent;
     accessible-role: radio-button; accessible-label: item.text;
     accessible-checkable: !item.head; accessible-checked: item.on;
     accessible-action-default => { if !root.item.head { root.clicked(); } }
@@ -231,7 +232,7 @@ export component RecordPanel inherits Window {
             if !root.started && !root.draw-only: RecButton { icon: StudioIcons.close; tip: "Отмена (Esc)"; clicked => { root.cancel(); } }
             if !root.started && !root.draw-only && root.has-mic: Meter { icon: StudioIcons.mic; value: root.mic-level; label: "Громкость микрофона"; }
             if !root.started && !root.draw-only && root.has-sys: Meter { icon: StudioIcons.volume; value: root.sys-level; label: "Громкость звука компьютера"; }
-            if root.started: RecButton { icon: StudioIcons.stop; tint: Theme.red; tip: root.with-key("Остановить и сохранить", root.key-record); clicked => { root.stop(); } }
+            if root.started: RecButton { icon: StudioIcons.stop; tip: root.with-key("Остановить и сохранить", root.key-record); clicked => { root.stop(); } }
             if root.started: RecButton { icon: root.paused ? StudioIcons.play : StudioIcons.pause; tip: root.with-key(root.paused ? "Продолжить" : "Пауза", root.key-pause); clicked => { root.toggle-pause(); } }
             if root.started && root.has-mic: RecButton { icon: root.muted ? StudioIcons.mic-off : StudioIcons.mic; checked: root.muted; tip: root.muted ? "Включить микрофон" : "Выключить микрофон"; clicked => { root.toggle-mute(); } }
             if !root.draw-only && !root.has-mic && root.has-sys: Off { icon: StudioIcons.mic-off; tip: "Микрофон не записывается"; }

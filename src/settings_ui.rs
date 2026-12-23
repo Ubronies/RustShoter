@@ -609,6 +609,66 @@ pub mod tests {
         assert!(shot(false) == off, "настройку выключили не здесь — переключатель это показал");
     }
 
+    /// Нажатие видно на всём, что нажимается, и сразу: подсветки под мышью мало.
+    #[test]
+    fn press_is_visible() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let w = full_window();
+        for (page, what, x, y) in [
+            (1, "раздел слева", 100.0, 65.0), (0, "свернуть", 870.0, 17.0), (0, "проверить обновления", 130.0, 592.0),
+            (0, "строка с переключателем", 400.0, 410.0), (0, "клавиши", 900.0, 110.0), (4, "список", 850.0, 314.0),
+        ] {
+            w.set_page(page);
+            let position = slint::LogicalPosition::new(x, y);
+            let shot = |e| { w.window().dispatch_event(e); crate::test_ui::render(940, 620) };
+            let away = shot(WindowEvent::PointerExited);
+            let over = shot(WindowEvent::PointerMoved { position });
+            let down = shot(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            assert!(over != down && away != down, "нажатие не видно: {what}");
+            // отпустить в стороне — ничего не сработало
+            shot(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(500.0, 615.0) });
+            shot(WindowEvent::PointerReleased { position: slint::LogicalPosition::new(500.0, 615.0), button: PointerEventButton::Left });
+        }
+    }
+
+    /// Ползунок взяли за край кружка — значение не прыгает, а дальше едет вместе с мышью.
+    #[test]
+    fn slider_keeps_grip() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let w = full_window();
+        let cfg = w.global::<Cfg>();
+        cfg.set_format(1);
+        cfg.set_jpeg_quality(90);
+        w.set_page(1);
+        // середина кружка: ползунок 668–868, 90 из 50–100
+        const X: usize = 823;
+        let px = crate::test_ui::render(940, 620);
+        let y = (60..600).find(|y| { let p = px[y * 940 + X]; p[2] > 150 && p[0] < 100 }).expect("кружка нет") as f32 + 8.0;
+        let at = |dx: f32| slint::LogicalPosition::new(X as f32 + dx, y);
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: at(6.0) });
+        w.window().dispatch_event(WindowEvent::PointerPressed { position: at(6.0), button: PointerEventButton::Left });
+        assert_eq!(cfg.get_jpeg_quality(), 90, "взяли за край — значение прыгнуло");
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: at(6.0 - 36.8) });
+        assert_eq!(cfg.get_jpeg_quality(), 80);
+        w.window().dispatch_event(WindowEvent::PointerReleased { position: at(6.0 - 36.8), button: PointerEventButton::Left });
+    }
+
+    /// Наборы значков для двух тем — одни и те же рисунки: правка одного не должна забыть другой.
+    #[test]
+    fn icon_sets_match() {
+        let names = |set: &str| {
+            let mut n: Vec<_> = std::fs::read_dir(format!("ui/icons/{set}")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names("dark"), names("light"));
+        for f in names("dark") {
+            let read = |set: &str| std::fs::read_to_string(format!("ui/icons/{set}/{f}")).unwrap();
+            let dark = read("dark").replace("#ffffff", "#1b1b1b").replace("#4cc2ff", "#005fb8").replace("#ff9089", "#c0362c");
+            assert_eq!(dark, read("light"), "{f}");
+        }
+    }
+
     fn tap(w: &SettingsWindow, k: impl Into<SharedString>) {
         use slint::platform::WindowEvent;
         let text = k.into();
@@ -820,6 +880,7 @@ pub mod tests {
             let r = crate::RecordPanel::new().unwrap();
             r.global::<Theme>().set_dark(dark);
             r.global::<Theme>().set_win10(winsys::is_win10());
+            r.global::<Theme>().set_motion(false); // иначе кадр застаёт середину анимации
             r.set_has_mic(true);
             r.set_has_sys(true);
             r.set_mic_level(0.6);
