@@ -56,6 +56,7 @@ component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> tip;
     in property <bool> checked;
+    in property <bool> primary;
     in property <bool> enabled: true;
     // подсказка снизу, у нижнего края экрана — сверху (tip-up); у боковой панели — слева или справа
     in property <bool> tip-left;
@@ -68,16 +69,16 @@ component IconButton inherits Rectangle {
     width: 34px;
     height: 34px;
     border-radius: Theme.radius-control;
-    background: checked ? (t.has-hover ? Theme.accent-hover : Theme.accent) : enabled && t.has-hover ? Theme.subtle : transparent;
+    background: primary || checked ? (t.has-hover ? Theme.accent-hover : Theme.accent) : enabled && t.has-hover ? Theme.subtle : transparent;
     animate background { duration: Theme.quick; }
     // нажатие видно сразу, поэтому отдельным слоем без анимации
-    Rectangle { border-radius: parent.border-radius; background: !root.enabled || !t.pressed ? transparent : root.checked ? Theme.accent-pressed : Theme.subtle-pressed; }
+    Rectangle { border-radius: parent.border-radius; background: !root.enabled || !t.pressed ? transparent : root.primary || root.checked ? Theme.accent-pressed : Theme.subtle-pressed; }
     accessible-role: button; accessible-label: tip; accessible-checked: checked; accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    Image { width: 20px; height: 20px; source: icon; colorize: checked ? Theme.on-accent : transparent; opacity: root.enabled ? 1 : 0.4; }
+    Image { width: 20px; height: 20px; source: icon; colorize: root.primary || checked ? Theme.on-accent : transparent; opacity: root.enabled ? 1 : 0.4; }
     @children
     key := Press { enabled: root.enabled; activate => { root.clicked(); } }
-    FocusRing { show: key.has-focus; filled: root.checked; }
+    FocusRing { show: key.has-focus; filled: root.primary || root.checked; }
     t := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
     if (t.has-hover || key.has-focus) && tip != "": Rectangle {
         x: tip-left ? -self.width - 6px : tip-right ? parent.width + 6px
@@ -138,7 +139,7 @@ export component Overlay inherits Window {
     in property <string> hint;
     // монитор, на котором стоят панели: на снимке всех экранов угол рамки может быть там, где экрана нет
     in property <PxRect> home;
-    // «Копировать» и Enter ещё и сохраняют файл, Ctrl+C только копирует
+    // «Готово» ещё и сохраняет файл, «Копировать» — никогда
     in property <bool> with-file;
     in property <bool> can-undo;
     // выделение под запись видео: в меню только «Весь этот экран»
@@ -646,9 +647,10 @@ export component Overlay inherits Window {
         y: max(ht + 4px, min(to-bottom ? pb - self.height : pt, hb - self.height - 4px));
         sbl := VerticalLayout {
             padding: 4px;
-            // порядок выбрал владелец: главное сверху, крестик внизу за чертой
+            // порядок выбрал владелец; без сохранения в файл «Готово» и «Копировать» делают одно и то же, но видны обе
             for a in [
-                { id: "deliver", icon: StudioIcons.copy, tip: root.with-file ? "Скопировать и сохранить (Enter)" : "Скопировать (Enter)" },
+                { id: "deliver", icon: StudioIcons.check, tip: root.with-file ? "Готово: скопировать и сохранить (Enter)" : "Готово: скопировать (Enter)" },
+                { id: "copy", icon: StudioIcons.copy, tip: root.with-file ? "Только скопировать (Ctrl+C)" : "Скопировать (Ctrl+C)" },
                 { id: "save-as", icon: StudioIcons.save, tip: "Сохранить как (Ctrl+S)" },
                 { id: "ocr", icon: StudioIcons.ocr, tip: "Распознать текст" },
                 { id: "pin", icon: StudioIcons.pin, tip: "Закрепить поверх окон" },
@@ -659,7 +661,7 @@ export component Overlay inherits Window {
                 spacing: 2px;
                 if a.id == "close": Rectangle { height: 1px; background: Theme.line; }
                 IconButton {
-                    icon: a.icon; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
+                    icon: a.icon; primary: a.id == "deliver"; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
                     clicked => { root.commit-text(); root.act(a.id); }
                 }
             }
